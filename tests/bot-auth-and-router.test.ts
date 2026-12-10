@@ -13,7 +13,7 @@ import {
   sanitizeFilename
 } from "../src/runtime/paths.js";
 import { StateStore } from "../src/runtime/state-store.js";
-import { isAuthorizedUser } from "../src/telegram/bot.js";
+import { createNativeTelegramFetch, isAuthorizedUser } from "../src/telegram/bot.js";
 
 const tempDirs: string[] = [];
 
@@ -110,5 +110,56 @@ describe("Security allowlist, secret redaction, path containment & SessionRouter
     expect(modelRes.saved).toBe(true);
     expect(modelRes.appliedLive).toBe(false);
     expect(settings.modelDefaults.orchestratorPlanner).toBe("Gemini 4 Carbon");
+  });
+
+  it("bridges non-native polyfill AbortSignal to native AbortSignal and strips node-fetch keys", async () => {
+    let seenInit: (RequestInit & { agent?: unknown; compress?: unknown }) | undefined;
+    const mockFetch: typeof fetch = async (_url, init) => {
+      seenInit = init as RequestInit & { agent?: unknown; compress?: unknown };
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    let abortCb: (() => void) | undefined;
+    const fakePolyfillSignal = {
+      aborted: false,
+      addEventListener: (_ev: string, cb: () => void) => {
+        abortCb = cb;
+      },
+      removeEventListener: () => {}
+    };
+
+    const bridged = createNativeTelegramFetch(mockFetch);
+    const resp = await bridged("https://api.telegram.org/bot000:fake/getMe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+      agent: { fakeAgent: true },
+      compress: true,
+      signal: fakePolyfillSignal
+    });
+
+    expect(resp.status).toBe(200);
+    expect(seenInit?.agent).toBeUndefined();
+    expect(seenInit?.compress).toBeUndefined();
+    expect(seenInit?.signal).toBeInstanceOf(globalThis.AbortSignal);
+    expect(seenInit?.signal?.aborted).toBe(false);
+    abortCb?.();
+    expect(seenInit?.signal?.aborted).toBe(true);
+  });
+
+  it("serializes nested error causes in Logger while redacting secrets", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gb-log-"));
+    tempDirs.push(dir);
+    const logPath = path.join(dir, "gravity.log");
+    const logger = new Logger({ logPath, writeToStderr: false });
+    const inner = new Error("Inner boom with 123456789:AAHsecretTokenValue123456789012345");
+    const outer = Object.assign(new Error("Outer HttpError"), { error: inner });
+    logger.error("Request failed", outer);
+
+    const written = fs.readFileSync(logPath, "utf8");
+    expect(written).toContain("Outer HttpError");
+    expect(written).toContain("Inner boom");
+    expect(written).not.toContain("AAHsecretTokenValue");
+    expect(written).toContain("[REDACTED_TG_TOKEN]");
   });
 });

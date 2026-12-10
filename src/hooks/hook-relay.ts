@@ -40,12 +40,14 @@ async function main(): Promise<void> {
   }
 
   const paths = resolvePaths();
+  const isPreTool = payload.hookEventName === "PreToolUse";
+  const defaultOutput = isPreTool ? JSON.stringify({ decision: "ask" }) : "{}";
+
   if (!fs.existsSync(paths.socketPath)) {
-    process.stdout.write("{}\n");
+    process.stdout.write(defaultOutput + "\n");
     return;
   }
 
-  const isPreTool = payload.hookEventName === "PreToolUse";
   const timeoutMs = isPreTool ? 28_000 : 3_000;
 
   try {
@@ -83,7 +85,7 @@ async function main(): Promise<void> {
     // Strictly fail-open: never disrupt Antigravity IDE hooks.
   }
 
-  process.stdout.write("{}\n");
+  process.stdout.write(defaultOutput + "\n");
 }
 
 void main().finally(() => {

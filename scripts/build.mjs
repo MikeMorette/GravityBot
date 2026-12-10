@@ -35,6 +35,7 @@ async function main() {
     platform: "node",
     target: "node22",
     format: "esm",
+    keepNames: true,
     sourcemap: true,
     banner: { js: ESM_REQUIRE_BANNER }
   });
@@ -47,6 +48,7 @@ async function main() {
     platform: "node",
     target: "node22",
     format: "esm",
+    keepNames: true,
     sourcemap: false
   });
 
@@ -58,6 +60,7 @@ async function main() {
     platform: "node",
     target: "node22",
     format: "cjs",
+    keepNames: true,
     external: ["vscode"],
     sourcemap: true
   });

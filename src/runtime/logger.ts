@@ -32,6 +32,32 @@ export function redactSecrets(input: string, extraSecrets: string[] = []): strin
   return out;
 }
 
+function serializeError(err: unknown, depth = 0): unknown {
+  if (!(err instanceof Error) || depth > 3) {
+    return err;
+  }
+  const extra = err as Error & {
+    code?: unknown;
+    errno?: unknown;
+    cause?: unknown;
+    error?: unknown;
+    error_code?: unknown;
+    description?: unknown;
+  };
+  const out: Record<string, unknown> = {
+    name: err.name,
+    message: err.message
+  };
+  if (extra.code !== undefined) out.code = extra.code;
+  if (extra.errno !== undefined) out.errno = extra.errno;
+  if (extra.error_code !== undefined) out.error_code = extra.error_code;
+  if (extra.description !== undefined) out.description = extra.description;
+  if (extra.error !== undefined) out.error = serializeError(extra.error, depth + 1);
+  if (extra.cause !== undefined) out.cause = serializeError(extra.cause, depth + 1);
+  if (err.stack) out.stack = err.stack;
+  return out;
+}
+
 export class Logger {
   private readonly logPath: string;
   private readonly minLevel: LogLevel;
@@ -68,7 +94,7 @@ export class Logger {
       try {
         const serialized =
           meta instanceof Error
-            ? JSON.stringify({ name: meta.name, message: meta.message, stack: meta.stack })
+            ? JSON.stringify(serializeError(meta))
             : JSON.stringify(meta);
         line += ` ${serialized}`;
       } catch {

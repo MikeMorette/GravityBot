@@ -50,6 +50,67 @@ export function isAuthorizedUser(
   return allowedUserIds.includes(userId);
 }
 
+/**
+ * Uses Node 22/24's built-in fetch instead of grammY's bundled node-fetch@2.7.0,
+ * bridging any polyfill AbortSignal (which breaks when esbuild renames AbortSignal)
+ * onto a real native AbortController and stripping node-fetch-only fields.
+ */
+export function createNativeTelegramFetch(
+  fetchImpl: typeof fetch = globalThis.fetch
+): (url: string | URL, init?: Record<string, unknown>) => Promise<Response> {
+  return async (url: string | URL, init?: Record<string, unknown>) => {
+    const nextInit: RequestInit & { duplex?: "half" } = {};
+    let cleanupAbort: (() => void) | undefined;
+
+    if (init) {
+      if (typeof init.method === "string") nextInit.method = init.method;
+      if (init.headers !== undefined) {
+        nextInit.headers = init.headers as RequestInit["headers"];
+      }
+      if (init.body !== undefined) {
+        nextInit.body = init.body as RequestInit["body"];
+        nextInit.duplex = "half";
+      }
+
+      const rawSignal = init.signal as
+        | {
+            aborted?: boolean;
+            addEventListener?: (
+              ev: string,
+              cb: () => void,
+              opts?: { once?: boolean }
+            ) => void;
+            removeEventListener?: (ev: string, cb: () => void) => void;
+          }
+        | undefined;
+
+      if (rawSignal) {
+        if (rawSignal instanceof globalThis.AbortSignal) {
+          nextInit.signal = rawSignal;
+        } else {
+          const nativeController = new globalThis.AbortController();
+          if (rawSignal.aborted) {
+            nativeController.abort();
+          } else if (typeof rawSignal.addEventListener === "function") {
+            const onAbort = () => nativeController.abort();
+            rawSignal.addEventListener("abort", onAbort, { once: true });
+            cleanupAbort = () => {
+              rawSignal.removeEventListener?.("abort", onAbort);
+            };
+          }
+          nextInit.signal = nativeController.signal;
+        }
+      }
+    }
+
+    try {
+      return await fetchImpl(url, nextInit);
+    } finally {
+      cleanupAbort?.();
+    }
+  };
+}
+
 interface LiveStreamState {
   chatId: number;
   messageId: number;
@@ -71,6 +132,7 @@ export class GravityTelegramBot {
   private readonly liveStreams = new Map<string, LiveStreamState>();
   private running = false;
   private botUsername?: string;
+  private lastError?: string;
 
   constructor(options: {
     config: RuntimeConfig;
@@ -88,7 +150,12 @@ export class GravityTelegramBot {
       logger: this.logger
     });
 
-    this.bot = new Bot(this.config.telegramBotToken);
+    this.bot = new Bot(this.config.telegramBotToken, {
+      client: {
+        fetch: createNativeTelegramFetch() as never,
+        baseFetchConfig: {}
+      }
+    });
     this.registerMiddleware();
     this.registerHandlers();
   }
@@ -101,13 +168,24 @@ export class GravityTelegramBot {
     return this.botUsername;
   }
 
+  getLastError(): string | undefined {
+    return this.lastError;
+  }
+
   async start(): Promise<void> {
     if (this.running) return;
-    this.running = true;
 
-    const me = await this.bot.api.getMe();
-    this.botUsername = me.username;
-    this.logger.info(`GravityBot Telegram connected as @${me.username}`);
+    try {
+      const me = await this.bot.api.getMe();
+      this.botUsername = me.username;
+      this.running = true;
+      this.lastError = undefined;
+      this.logger.info(`GravityBot Telegram connected as @${me.username}`);
+    } catch (err) {
+      this.running = false;
+      this.lastError = err instanceof Error ? err.message : String(err);
+      throw err;
+    }
 
     await this.bot.api
       .setMyCommands([
@@ -136,6 +214,7 @@ export class GravityTelegramBot {
       })
       .catch((err) => {
         if (this.running) {
+          this.lastError = err instanceof Error ? err.message : String(err);
           this.logger.error("Telegram polling stopped with error", err);
         }
         this.running = false;
@@ -1093,7 +1172,11 @@ export class GravityTelegramBot {
 
     return [
       "<b>GravityBot — Статус</b>",
-      `• Telegram: ${this.running ? "✅ Online" : "⭕ Offline"}${this.botUsername ? ` (@${escapeHtml(this.botUsername)})` : ""}`,
+      `• Telegram: ${
+        this.running
+          ? `✅ Online${this.botUsername ? ` (@${escapeHtml(this.botUsername)})` : ""}`
+          : `❌ Offline${this.lastError ? ` (${escapeHtml(this.lastError)})` : ""}`
+      }`,
       `• ConversationService (LS): ${this.router.lsClient.isConfigured() ? "✅ Подключён" : "⏳ Ожидает события IDE"}`,
       `• Опциональный CDP: ${this.config.settings.cdp.enabled ? (cdpAvailable ? "✅ Подключён" : "⚠️ Включён, порт не открыт") : "⭕ Выключен"}`,
       `• Antigravity CLI (agy): ${agyOk ? "✅ Доступен" : "— не установлен"}`,

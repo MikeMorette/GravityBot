@@ -99,6 +99,7 @@ async function main(): Promise<void> {
 
   let tgBot: GravityTelegramBot | null = null;
   let mcpHandle: { close: () => Promise<void> } | null = null;
+  let retryTimer: NodeJS.Timeout | null = null;
   let shutdownCalled = false;
 
   const executeToolLocally = async (
@@ -214,11 +215,23 @@ async function main(): Promise<void> {
   if (election.role === "leader") {
     if (config.telegramBotToken && config.allowedUserIds.length > 0) {
       tgBot = new GravityTelegramBot({ config, router, stt, logger });
-      try {
-        await tgBot.start();
-      } catch (err) {
-        logger.error("Failed to start Telegram bot polling", err);
-      }
+      const attemptStart = async (attempt: number) => {
+        if (shutdownCalled || !tgBot || tgBot.isRunning()) return;
+        try {
+          await tgBot.start();
+        } catch (err) {
+          logger.error("Failed to start Telegram bot polling", err);
+          // Don't retry forever on permanent 401/404 invalid-token errors.
+          const errCode = (err as { error_code?: number } | null)?.error_code;
+          if (errCode === 401 || errCode === 404) {
+            return;
+          }
+          const delayMs = attempt === 0 ? 5_000 : attempt === 1 ? 15_000 : 30_000;
+          retryTimer = setTimeout(() => void attemptStart(attempt + 1), delayMs);
+          retryTimer.unref();
+        }
+      };
+      await attemptStart(0);
     } else {
       logger.warn(
         "GravityBot leader started in standby mode: missing TELEGRAM_BOT_TOKEN or TELEGRAM_ALLOWED_USER_ID"
@@ -264,6 +277,10 @@ async function main(): Promise<void> {
     if (shutdownCalled) return;
     shutdownCalled = true;
     clearInterval(ppidWatchdog);
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     logger.info("Shutting down GravityBot cleanly");
 
     const forceTimer = setTimeout(() => {
