@@ -1,4 +1,9 @@
-import type { EffortLevel, ModelDefaults, PermissionPreset } from "../config/schema.js";
+import type {
+  EffortLevel,
+  EngineId,
+  ModelDefaults,
+  PermissionPreset
+} from "../config/schema.js";
 
 export type RunState =
   | "RUN_STATE_IDLE"
@@ -8,6 +13,7 @@ export type RunState =
 
 export interface SessionInfo {
   id: string;
+  engine: EngineId;
   title: string;
   summary?: string;
   pinned: boolean;
@@ -19,17 +25,20 @@ export interface SessionInfo {
   updateTime?: string;
   createTime?: string;
   tags: string[];
-  source: "ls" | "disk" | "cdp" | "cli";
+  source: "ls" | "disk" | "cdp" | "cli" | "claude" | "codex";
   transcriptPath?: string;
   artifactDir?: string;
 }
 
 export interface CreateSessionInput {
+  engine?: EngineId;
   projectId?: string;
+  cwd?: string;
   title?: string;
   model?: string;
   tags?: string[];
   prompt?: string;
+  imagePaths?: string[];
 }
 
 export interface UpdateSessionPatch {
@@ -42,7 +51,15 @@ export interface UpdateSessionPatch {
 
 export interface SendMessageResult {
   ok: boolean;
-  transport: "cdp" | "agentapi" | "agy-cli" | "conversation-service" | "none";
+  transport:
+    | "cdp"
+    | "agentapi"
+    | "agy-cli"
+    | "conversation-service"
+    | "claude-cli"
+    | "codex-cli"
+    | "none";
+  engine?: EngineId;
   conversationId?: string;
   responseText?: string;
   message?: string;

@@ -1,7 +1,7 @@
 {
   "name": "gravity-bot",
-  "version": "0.1.0",
-  "description": "Local Telegram bot and MCP/Hooks/CDP bridge tightly bound to Antigravity IDE lifecycle",
+  "version": "0.2.0",
+  "description": "Local multi-platform Telegram bot & MCP/Hooks/CDP bridge for Antigravity IDE, Claude Code, and OpenAI GPT Codex",
   "author": "MikeMorette",
   "repository": {
     "type": "git",
@@ -15,7 +15,11 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "test": "vitest run --maxWorkers=2",
+    "setup": "node scripts/setup.mjs",
     "install:plugin": "node scripts/install-plugin.mjs",
+    "install:claude": "node scripts/install-claude.mjs",
+    "install:codex": "node scripts/install-codex.mjs",
+    "install:all": "node scripts/install-all.mjs",
     "dev": "tsx src/entry/main.ts"
   },
   "dependencies": {

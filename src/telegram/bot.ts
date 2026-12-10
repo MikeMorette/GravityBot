@@ -1,18 +1,19 @@
-import fs from "node:fs";
 import path from "node:path";
 import { Bot, InputFile, type Context } from "grammy";
 import { savePersistedSettings } from "../config/loader.js";
 import type {
+  ClaudePermissionMode,
+  CodexSandboxMode,
   EffortLevel,
+  EngineId,
   PermissionPreset,
   RuntimeConfig,
   SttProviderName
 } from "../config/schema.js";
-import type { SessionRouter } from "../drivers/router.js";
+import type { EngineFilter, SessionRouter } from "../drivers/router.js";
 import {
   findRecentArtifacts,
-  readNewAssistantSteps,
-  readRecentTurns
+  readNewAssistantSteps
 } from "../drivers/transcript-reader.js";
 import type { HookPayload } from "../hooks/types.js";
 import type { Logger } from "../runtime/logger.js";
@@ -23,11 +24,14 @@ import { escapeHtml } from "./formatter.js";
 import {
   buildApprovalKeyboard,
   buildAskUserKeyboard,
+  buildEnginePickerKeyboard,
   buildMainReplyKeyboard,
   buildModelOrchestratorKeyboard,
   buildSessionActionsKeyboard,
   buildSessionsKeyboard,
   buildSettingsKeyboard,
+  engineDisplayName,
+  engineIcon,
   type SessionsFilterTab,
   REPLY_BTN_MODEL,
   REPLY_BTN_NEW,
@@ -131,6 +135,7 @@ export class GravityTelegramBot {
   private readonly questions = new UserQuestionManager();
   private readonly pendingRename = new Map<number, string>();
   private readonly liveStreams = new Map<string, LiveStreamState>();
+  private readonly recentDirectCliReplies = new Map<string, number>();
   private running = false;
   private botUsername?: string;
   private lastError?: string;
@@ -190,12 +195,13 @@ export class GravityTelegramBot {
 
     await this.bot.api
       .setMyCommands([
-        { command: "sessions", description: "Список сессий (закреплённые и обычные)" },
-        { command: "new", description: "Создать новую сессию" },
-        { command: "model", description: "Модель, effort и настройки Orchestrator" },
-        { command: "orchestrator", description: "Панель Orchestrator (Planner + Executor)" },
+        { command: "sessions", description: "Все сессии (Antigravity, Claude Code, Codex)" },
+        { command: "engine", description: "Переключить движок (Antigravity / Claude / Codex)" },
+        { command: "new", description: "Создать новую сессию в текущем движке" },
+        { command: "model", description: "Модели, effort, Orchestrator, sandbox" },
+        { command: "orchestrator", description: "Панель моделей и Orchestrator" },
         { command: "history", description: "Последние сообщения активной сессии" },
-        { command: "status", description: "Статус IDE, ConversationService, CDP, STT" },
+        { command: "status", description: "Статус Antigravity, Claude Code, Codex, CDP, STT" },
         { command: "cdp", description: "Управление опциональным CDP-драйвером" },
         { command: "screenshot", description: "Скриншот окна Antigravity IDE (CDP)" },
         { command: "voice", description: "Настройка распознавания голосовых (STT)" },
@@ -254,6 +260,14 @@ export class GravityTelegramBot {
     });
   }
 
+  private resolveActiveEngine(chatId?: number): EngineId {
+    if (chatId !== undefined) {
+      const saved = this.router.state.getActiveEngine(chatId);
+      if (saved) return saved;
+    }
+    return this.config.settings.defaultEngine;
+  }
+
   private resolveTargetConversation(ctx: Context): string | undefined {
     const threadId = ctx.message?.message_thread_id;
     if (threadId && this.topics.isForumEnabled()) {
@@ -285,16 +299,21 @@ export class GravityTelegramBot {
 
   private registerHandlers(): void {
     this.bot.command("start", async (ctx) => {
+      const engine = this.resolveActiveEngine(ctx.chat.id);
       await ctx.reply(
         [
-          "<b>GravityBot подключён к Antigravity IDE</b>",
+          "<b>GravityBot v0.2 — Мульти-платформенный Telegram-мост</b>",
           "",
-          "• <b>📌 Сессии</b> — все закреплённые и обычные чаты",
-          "• <b>➕ Новая</b> — создать новую сессию",
-          "• <b>🤖 Модель / Оркестр</b> — выбор модели, effort и Orchestrator (Planner + Executor)",
-          "• Поддержка текста, фото, файлов, PDF и голосовых сообщений",
+          "Поддерживает: <b>⚡ Antigravity IDE</b> · <b>🟠 Claude Code</b> · <b>🟢 GPT Codex</b>",
+          `Активный движок: <b>${engineDisplayName(engine)}</b>`,
           "",
-          "Используйте /status чтобы проверить подключение к Language Server и CDP."
+          "• <b>📌 Сессии</b> — все сессии Antigravity, Claude Code и Codex с вкладками",
+          "• <b>/engine</b> — переключение активного движка",
+          "• <b>➕ Новая</b> — создать новую сессию в выбранном движке",
+          "• <b>🤖 Модель / Оркестр</b> — модели, effort, Orchestrator и права для всех движков",
+          "• Поддержка текста, фото (включая нативный <code>-i</code> для Codex), файлов и голосовых",
+          "",
+          "Используйте /status чтобы увидеть состояние всех подключённых систем."
         ].join("\n"),
         {
           parse_mode: "HTML",
@@ -306,24 +325,58 @@ export class GravityTelegramBot {
     this.bot.command("help", async (ctx) => {
       await ctx.reply(
         [
-          "<b>Команды GravityBot</b>",
-          "/sessions — список закреплённых и обычных сессий",
-          "/new [текст] — создать новую сессию (сразу с промптом или пустую)",
+          "<b>Команды GravityBot v0.2</b>",
+          "/sessions [поиск] — все сессии Antigravity, Claude Code и GPT Codex",
+          "/engine [antigravity|claude|codex] — выбрать активный движок",
+          "/new [текст] — создать новую сессию в активном движке",
           "/history — последние сообщения активной сессии",
-          "/pin / /unpin — закрепить или открепить активную сессию",
-          "/rename &lt;название&gt; — переименовать активную сессию",
-          "/archive — архивировать активную сессию",
-          "/model и /orchestrator — модель, thinking effort и Planner/Executor",
-          "/mode &lt;request-review|auto|turbo&gt; — режим разрешений",
-          "/cdp [on|off|port N|diag] — опциональный CDP-драйвер для живого GUI",
+          "/pin / /unpin — закрепить или открепить сессию Antigravity",
+          "/rename &lt;название&gt; — переименовать сессию Antigravity",
+          "/archive — архивировать сессию Antigravity",
+          "/model и /orchestrator — модели, effort, Orchestrator, права и sandbox",
+          "/mode &lt;request-review|auto|turbo&gt; — режим разрешений Antigravity",
+          "/cdp [on|off|port N|diag] — опциональный CDP-драйвер для Antigravity IDE",
           "/screenshot — скриншот окна Antigravity IDE (требует CDP)",
           "/voice [auto|gemini|whisper-local|agent-native] — распознавание голоса",
           "/approvals [on|off] — удалённые подтверждения PreToolUse в Telegram",
           "/topics [on|off] — режим тем форума (1 тема = 1 сессия)",
-          "/stop — остановить генерацию (CDP)",
-          "/status — диагностика всех модулей"
+          "/stop — остановить генерацию (Antigravity CDP)",
+          "/status — диагностика Antigravity, Claude Code, Codex, CDP и STT"
         ].join("\n"),
         { parse_mode: "HTML" }
+      );
+    });
+
+    this.bot.command("engine", async (ctx) => {
+      const arg = (ctx.match ?? "").trim().toLowerCase();
+      if (arg === "antigravity" || arg === "agy") {
+        this.router.state.setActiveEngine(ctx.chat.id, "antigravity");
+        await ctx.reply("✅ Активный движок переключён на <b>⚡ Antigravity IDE</b>.", {
+          parse_mode: "HTML"
+        });
+        return;
+      }
+      if (arg === "claude" || arg === "claude-code") {
+        this.router.state.setActiveEngine(ctx.chat.id, "claude");
+        await ctx.reply("✅ Активный движок переключён на <b>🟠 Claude Code</b>.", {
+          parse_mode: "HTML"
+        });
+        return;
+      }
+      if (arg === "codex" || arg === "gpt-codex") {
+        this.router.state.setActiveEngine(ctx.chat.id, "codex");
+        await ctx.reply("✅ Активный движок переключён на <b>🟢 GPT Codex</b>.", {
+          parse_mode: "HTML"
+        });
+        return;
+      }
+      const current = this.resolveActiveEngine(ctx.chat.id);
+      await ctx.reply(
+        `<b>Выбор движка GravityBot</b>\nТекущий: <b>${engineDisplayName(current)}</b>`,
+        {
+          parse_mode: "HTML",
+          reply_markup: buildEnginePickerKeyboard(current)
+        }
       );
     });
 
@@ -335,7 +388,7 @@ export class GravityTelegramBot {
 
     this.bot.command("sessions", async (ctx) => {
       const query = ctx.match?.trim() || undefined;
-      await this.showSessionsMenu(ctx, 0, false, "all", query);
+      await this.showSessionsMenu(ctx, 0, false, "all", "all", query);
     });
 
     this.bot.command("new", async (ctx) => {
@@ -618,17 +671,58 @@ export class GravityTelegramBot {
         return;
       }
 
+      // Engine switcher callbacks
+      if (data.startsWith("eng:set:") && ctx.chat) {
+        const eng = data.slice("eng:set:".length) as EngineId;
+        if (eng === "antigravity" || eng === "claude" || eng === "codex") {
+          this.router.state.setActiveEngine(ctx.chat.id, eng);
+          // Clear mismatched active session from another engine so new messages go to the selected engine
+          const activeId = this.router.state.getActiveConversation(ctx.chat.id);
+          if (activeId) {
+            const activeSess = await this.router.getSession(activeId);
+            if (activeSess && activeSess.engine !== eng) {
+              this.router.state.clearActiveConversation(ctx.chat.id);
+            }
+          }
+          await ctx.answerCallbackQuery(`Движок: ${engineDisplayName(eng)}`);
+          await ctx
+            .editMessageText(
+              `✅ Активный движок: <b>${engineDisplayName(eng)}</b>\nВыберите сессию в /sessions или напишите сообщение для новой задачи.`,
+              {
+                parse_mode: "HTML",
+                reply_markup: buildEnginePickerKeyboard(eng)
+              }
+            )
+            .catch(() => {});
+        }
+        return;
+      }
+
       // Sessions callbacks
       if (data.startsWith("sess:")) {
         const parts = data.split(":");
         const action = parts[1];
         const target = parts.slice(2).join(":");
 
+        if (action === "e") {
+          const engRaw = parts[2] ?? "all";
+          const tabRaw = parts[3] ?? "all";
+          const pageNum = Number(parts[4]) || 0;
+          const engFilter: EngineFilter =
+            engRaw === "antigravity" || engRaw === "claude" || engRaw === "codex"
+              ? engRaw
+              : "all";
+          const tab: SessionsFilterTab =
+            tabRaw === "pinned" || tabRaw === "regular" ? tabRaw : "all";
+          await ctx.answerCallbackQuery();
+          await this.showSessionsMenu(ctx, pageNum, true, tab, engFilter);
+          return;
+        }
         if (action === "tab") {
           const tab: SessionsFilterTab =
             target === "pinned" || target === "regular" ? target : "all";
           await ctx.answerCallbackQuery();
-          await this.showSessionsMenu(ctx, 0, true, tab);
+          await this.showSessionsMenu(ctx, 0, true, tab, "all");
           return;
         }
         if (action === "list") {
@@ -637,12 +731,12 @@ export class GravityTelegramBot {
           const tab: SessionsFilterTab =
             tabRaw === "pinned" || tabRaw === "regular" ? tabRaw : "all";
           await ctx.answerCallbackQuery();
-          await this.showSessionsMenu(ctx, pageNum, true, tab);
+          await this.showSessionsMenu(ctx, pageNum, true, tab, "all");
           return;
         }
         if (action === "page") {
           await ctx.answerCallbackQuery();
-          await this.showSessionsMenu(ctx, Number(target) || 0, true, "all");
+          await this.showSessionsMenu(ctx, Number(target) || 0, true, "all", "all");
           return;
         }
         if (action === "new") {
@@ -665,7 +759,8 @@ export class GravityTelegramBot {
             : undefined;
           await ctx.editMessageText(
             [
-              `<b>${session.pinned ? "📌 " : ""}${escapeHtml(session.title)}</b>`,
+              `<b>${session.pinned ? "📌 " : ""}${engineIcon(session.engine)} ${escapeHtml(session.title)}</b>`,
+              `Движок: <b>${engineDisplayName(session.engine)}</b>`,
               wsName ? `Проект: <code>${escapeHtml(wsName)}</code>` : "",
               `Статус: <code>${escapeHtml(session.runState)}</code>`,
               `ID: <code>${escapeHtml(session.id)}</code>`
@@ -682,17 +777,24 @@ export class GravityTelegramBot {
         if (action === "select" && ctx.chat) {
           this.router.state.setActiveConversation(ctx.chat.id, target);
           const session = await this.router.getSession(target);
-          if (session && this.topics.isForumEnabled()) {
-            await this.topics.ensureTopicForSession(this.bot.api, session);
-          }
-          if (await this.router.cdpDriver.isAvailable()) {
-            await this.router.cdpDriver
-              .openConversation(target, session?.title)
-              .catch(() => {});
+          if (session) {
+            this.router.state.setActiveEngine(ctx.chat.id, session.engine);
+            if (this.topics.isForumEnabled()) {
+              await this.topics.ensureTopicForSession(this.bot.api, session);
+            }
+            if (
+              session.engine === "antigravity" &&
+              (await this.router.cdpDriver.isAvailable())
+            ) {
+              await this.router.cdpDriver
+                .openConversation(target, session.title)
+                .catch(() => {});
+            }
           }
           await ctx.answerCallbackQuery("✅ Сессия выбрана");
+          const engLabel = session ? engineDisplayName(session.engine) : "";
           await ctx.reply(
-            `✅ Активная сессия: <b>${escapeHtml(session?.title ?? target)}</b>\nТеперь просто пишите, присылайте файлы, фото или голосовые — они пойдут в эту сессию.`,
+            `✅ Активная сессия${engLabel ? ` (${engLabel})` : ""}: <b>${escapeHtml(session?.title ?? target)}</b>\nТеперь просто пишите, присылайте файлы, фото или голосовые — они пойдут в эту сессию.`,
             { parse_mode: "HTML" }
           );
           return;
@@ -743,14 +845,49 @@ export class GravityTelegramBot {
         }
       }
 
-      // Model & Orchestrator callbacks
+      // Model & Orchestrator callbacks (all 3 engines)
       if (data.startsWith("mdl:")) {
         const parts = data.split(":");
         const kind = parts[1];
         const value = parts.slice(2).join(":");
         const d = this.config.settings.modelDefaults;
+        let activeTab: EngineId = "antigravity";
 
-        if (kind === "mode" && (value === "orchestrator" || value === "direct")) {
+        if (kind === "eng") {
+          activeTab =
+            value === "claude" || value === "codex" ? value : "antigravity";
+          await ctx.answerCallbackQuery();
+          await ctx
+            .editMessageText(this.formatModelSummaryHtml(activeTab), {
+              parse_mode: "HTML",
+              reply_markup: buildModelOrchestratorKeyboard(
+                this.config.settings,
+                activeTab
+              )
+            })
+            .catch(() => {});
+          return;
+        }
+
+        if (kind === "cm") {
+          activeTab = "claude";
+          this.config.settings.claudeDefaults.model = value;
+        } else if (kind === "cp") {
+          activeTab = "claude";
+          this.config.settings.claudeDefaults.permissionMode =
+            value as ClaudePermissionMode;
+        } else if (kind === "xm") {
+          activeTab = "codex";
+          this.config.settings.codexDefaults.model = value;
+        } else if (kind === "xe") {
+          activeTab = "codex";
+          this.config.settings.codexDefaults.reasoningEffort =
+            value as EffortLevel;
+        } else if (kind === "xs") {
+          activeTab = "codex";
+          this.config.settings.codexDefaults.sandboxMode =
+            value as CodexSandboxMode;
+        } else if (kind === "mode" && (value === "orchestrator" || value === "direct")) {
           d.mode = value;
         } else if (kind === "plan") {
           d.orchestratorPlanner = value;
@@ -776,9 +913,12 @@ export class GravityTelegramBot {
         savePersistedSettings(this.router.paths, this.config.settings);
         await ctx.answerCallbackQuery("Обновлено");
         await ctx
-          .editMessageText(this.formatModelSummaryHtml(), {
+          .editMessageText(this.formatModelSummaryHtml(activeTab), {
             parse_mode: "HTML",
-            reply_markup: buildModelOrchestratorKeyboard(d)
+            reply_markup: buildModelOrchestratorKeyboard(
+              this.config.settings,
+              activeTab
+            )
           })
           .catch(() => {});
         return;
@@ -857,6 +997,18 @@ export class GravityTelegramBot {
           }
           return;
         }
+        if (parts[1] === "engine" && ctx.chat) {
+          await ctx.answerCallbackQuery();
+          const current = this.resolveActiveEngine(ctx.chat.id);
+          await ctx.reply(
+            `<b>Выбор движка GravityBot</b>\nТекущий: <b>${engineDisplayName(current)}</b>`,
+            {
+              parse_mode: "HTML",
+              reply_markup: buildEnginePickerKeyboard(current)
+            }
+          );
+          return;
+        }
         if (parts[1] === "status" && ctx.chat) {
           await ctx.answerCallbackQuery();
           await ctx.reply(await this.formatStatusHtml(ctx.chat.id), {
@@ -930,8 +1082,14 @@ export class GravityTelegramBot {
           mimeType: "image/jpeg"
         });
         const caption = ctx.message.caption?.trim() || "Проанализируй это изображение.";
-        const prompt = `[Вложение-изображение из Telegram: ${downloaded.localPath} — просмотри через read_file]\n${caption}`;
-        await this.dispatchPromptToSession(ctx, convId, prompt);
+        const activeEngine = this.resolveActiveEngine(ctx.chat?.id);
+        const prompt =
+          activeEngine === "codex"
+            ? caption
+            : `[Вложение-изображение из Telegram: ${downloaded.localPath} — просмотри через read_file]\n${caption}`;
+        await this.dispatchPromptToSession(ctx, convId, prompt, {
+          imagePaths: [downloaded.localPath]
+        });
       } catch (err) {
         await ctx.reply(`Ошибка загрузки фото: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -1035,18 +1193,38 @@ export class GravityTelegramBot {
   private async dispatchPromptToSession(
     ctx: Context,
     conversationId: string | undefined,
-    prompt: string
+    prompt: string,
+    extra?: { imagePaths?: string[] }
   ): Promise<void> {
     await ctx.replyWithChatAction("typing").catch(() => {});
     const session = conversationId
       ? await this.router.getSession(conversationId)
       : null;
+    const engine = session?.engine ?? this.resolveActiveEngine(ctx.chat?.id);
 
-    const result = await this.router.sendMessage(
-      conversationId,
-      prompt,
-      session?.title
-    );
+    // For Claude Code / Codex CLI turns, show a quick working indicator that we delete once response arrives
+    let cliPendingMsgId: number | undefined;
+    if ((engine === "claude" || engine === "codex") && ctx.chat) {
+      const sent = await ctx
+        .reply(`⚙️ <i>${engineDisplayName(engine)} думает…</i>`, {
+          parse_mode: "HTML"
+        })
+        .catch(() => undefined);
+      cliPendingMsgId = sent?.message_id;
+    }
+
+    const result = await this.router.sendMessage(conversationId, prompt, {
+      engine,
+      sessionTitleHint: session?.title,
+      cwd: session?.workspacePath,
+      imagePaths: extra?.imagePaths
+    });
+
+    if (cliPendingMsgId && ctx.chat) {
+      await this.bot.api
+        .deleteMessage(ctx.chat.id, cliPendingMsgId)
+        .catch(() => {});
+    }
 
     if (!result.ok) {
       await ctx.reply(result.message ?? "Не удалось отправить сообщение в сессию.");
@@ -1055,9 +1233,15 @@ export class GravityTelegramBot {
 
     if (result.conversationId && ctx.chat) {
       this.router.state.setActiveConversation(ctx.chat.id, result.conversationId);
+      if (result.engine) {
+        this.router.state.setActiveEngine(ctx.chat.id, result.engine);
+      }
     }
 
     if (result.responseText) {
+      if (result.conversationId && (result.engine === "claude" || result.engine === "codex")) {
+        this.recentDirectCliReplies.set(result.conversationId, Date.now());
+      }
       await sendFormattedMarkdown(this.bot.api, ctx.chat!.id, result.responseText, {
         messageThreadId: ctx.message?.message_thread_id
       });
@@ -1086,26 +1270,46 @@ export class GravityTelegramBot {
     page: number,
     edit = false,
     filter: SessionsFilterTab = "all",
+    engineFilter: EngineFilter = "all",
     query?: string
   ): Promise<void> {
-    const { pinned, regular, all } = await this.router.listSessions(false, query);
+    const { pinned, regular, all, counts } = await this.router.listSessions(
+      false,
+      query,
+      engineFilter
+    );
     const activeId = ctx.chat
       ? this.router.state.getActiveConversation(ctx.chat.id)
       : undefined;
-    const activeSession = activeId ? all.find((s) => s.id === activeId) : undefined;
+    const activeEngine = this.resolveActiveEngine(ctx.chat?.id);
+    const activeSession = activeId
+      ? all.find((s) => s.id === activeId) ?? (await this.router.getSession(activeId))
+      : undefined;
+
+    const filterTitle =
+      engineFilter === "antigravity"
+        ? "⚡ Antigravity"
+        : engineFilter === "claude"
+          ? "🟠 Claude Code"
+          : engineFilter === "codex"
+            ? "🟢 GPT Codex"
+            : "🌐 Все системы";
 
     const text = [
-      `<b>Сессии Antigravity</b>${query ? ` · поиск: <code>${escapeHtml(query)}</code>` : ""}`,
-      `📌 Закреплённые: <b>${pinned.length}</b> · 🕒 Обычные: <b>${regular.length}</b>`,
+      `<b>Сессии · ${filterTitle}</b>${query ? ` · поиск: <code>${escapeHtml(query)}</code>` : ""}`,
+      `⚡ AGY: <b>${counts.antigravity}</b> · 🟠 Claude: <b>${counts.claude}</b> · 🟢 Codex: <b>${counts.codex}</b>`,
+      `Активный движок: <b>${engineDisplayName(activeEngine)}</b>`,
       activeId
         ? `Текущая: <b>${escapeHtml(activeSession?.title ?? activeId.slice(0, 12))}</b>`
-        : "Текущая не выбрана",
-      `<i>Подсказка: /sessions &lt;слово&gt; для быстрого поиска</i>`
+        : "Текущая сессия не выбрана",
+      `<i>Подсказка: /sessions &lt;слово&gt; для поиска · /engine для смены движка</i>`
     ].join("\n");
 
     const kb = buildSessionsKeyboard({
       pinned,
       regular,
+      counts,
+      engineFilter,
       activeId,
       filter,
       page
@@ -1120,19 +1324,59 @@ export class GravityTelegramBot {
   }
 
   private async handleCreateNewSession(ctx: Context, prompt?: string): Promise<void> {
+    const engine = this.resolveActiveEngine(ctx.chat?.id);
+
+    // For Claude Code & Codex without an initial prompt, reset active session so the next message starts a brand new thread
+    if ((engine === "claude" || engine === "codex") && !prompt) {
+      if (ctx.chat) {
+        this.router.state.clearActiveConversation(ctx.chat.id);
+      }
+      await ctx.reply(
+        `➕ Готово к новой сессии в <b>${engineDisplayName(engine)}</b>.\nПросто напишите сообщение (или отправьте фото/голос) — оно создаст новую сессию.`,
+        { parse_mode: "HTML" }
+      );
+      return;
+    }
+
+    let pendingMsgId: number | undefined;
+    if ((engine === "claude" || engine === "codex") && ctx.chat) {
+      const sent = await ctx
+        .reply(`⚙️ <i>Создаю сессию в ${engineDisplayName(engine)}…</i>`, {
+          parse_mode: "HTML"
+        })
+        .catch(() => undefined);
+      pendingMsgId = sent?.message_id;
+    }
+
     try {
-      const created = await this.router.createSession({ prompt });
+      const created = await this.router.createSession({ engine, prompt });
+      if (pendingMsgId && ctx.chat) {
+        await this.bot.api.deleteMessage(ctx.chat.id, pendingMsgId).catch(() => {});
+      }
       if (ctx.chat) {
         this.router.state.setActiveConversation(ctx.chat.id, created.id);
+        this.router.state.setActiveEngine(ctx.chat.id, created.engine);
       }
       if (this.topics.isForumEnabled()) {
         await this.topics.ensureTopicForSession(this.bot.api, created);
       }
       await ctx.reply(
-        `➕ Создана новая сессия: <b>${escapeHtml(created.title)}</b>\nID: <code>${escapeHtml(created.id)}</code>`,
+        `➕ Создана новая сессия (${engineDisplayName(created.engine)}): <b>${escapeHtml(created.title)}</b>\nID: <code>${escapeHtml(created.id)}</code>`,
         { parse_mode: "HTML" }
       );
+      if (created.initialResponseText && ctx.chat) {
+        this.recentDirectCliReplies.set(created.id, Date.now());
+        await sendFormattedMarkdown(
+          this.bot.api,
+          ctx.chat.id,
+          created.initialResponseText,
+          { messageThreadId: ctx.message?.message_thread_id }
+        );
+      }
     } catch (err) {
+      if (pendingMsgId && ctx.chat) {
+        await this.bot.api.deleteMessage(ctx.chat.id, pendingMsgId).catch(() => {});
+      }
       await ctx.reply(
         `Не удалось создать сессию: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -1160,13 +1404,13 @@ export class GravityTelegramBot {
 
   private async sendSessionHistory(ctx: Context, convId: string): Promise<void> {
     const session = await this.router.getSession(convId);
-    if (!session?.transcriptPath || !fs.existsSync(session.transcriptPath)) {
-      await ctx.reply("Транскрипт для этой сессии пока не найден на диске.");
+    if (!session) {
+      await ctx.reply("Сессия не найдена.");
       return;
     }
-    const turns = readRecentTurns(session.transcriptPath, 6);
+    const turns = this.router.getSessionHistory(session, 6);
     if (turns.length === 0) {
-      await ctx.reply("В этой сессии пока нет сообщений.");
+      await ctx.reply("История для этой сессии пока не найдена на диске.");
       return;
     }
     const formatted = turns
@@ -1179,14 +1423,31 @@ export class GravityTelegramBot {
 
     await sendFormattedMarkdown(this.bot.api, ctx.chat!.id, formatted, {
       messageThreadId: ctx.message?.message_thread_id,
-      prefixHeader: `📜 **Последние сообщения: ${session.title}**`
+      prefixHeader: `📜 **${engineIcon(session.engine)} Последние сообщения: ${session.title}**`
     });
   }
 
-  private formatModelSummaryHtml(): string {
+  private formatModelSummaryHtml(engineTab: EngineId = "antigravity"): string {
+    if (engineTab === "claude") {
+      const c = this.config.settings.claudeDefaults;
+      return [
+        "<b>🟠 Настройки Claude Code</b>",
+        `• Модель: <code>${escapeHtml(c.model)}</code>`,
+        `• Права: <code>${escapeHtml(c.permissionMode)}</code>`
+      ].join("\n");
+    }
+    if (engineTab === "codex") {
+      const x = this.config.settings.codexDefaults;
+      return [
+        "<b>🟢 Настройки GPT Codex</b>",
+        `• Модель: <code>${escapeHtml(x.model)}</code>`,
+        `• Reasoning Effort: <code>${escapeHtml(x.reasoningEffort)}</code>`,
+        `• Sandbox: <code>${escapeHtml(x.sandboxMode)}</code>`
+      ].join("\n");
+    }
     const d = this.config.settings.modelDefaults;
     return [
-      "<b>Модель и настройки Orchestrator</b>",
+      "<b>⚡ Модель и настройки Antigravity Orchestrator</b>",
       `Режим: <b>${d.mode === "orchestrator" ? "Orchestrator" : "Single Model"}</b>`,
       d.mode === "orchestrator"
         ? `• Planner: <code>${escapeHtml(d.orchestratorPlanner)}</code> (${d.orchestratorPlannerEffort})\n• Executor: <code>${escapeHtml(d.orchestratorExecutor)}</code> (${d.orchestratorExecutorEffort})`
@@ -1196,50 +1457,86 @@ export class GravityTelegramBot {
   }
 
   private async showModelPanel(ctx: Context): Promise<void> {
-    await ctx.reply(this.formatModelSummaryHtml(), {
+    const engineTab = this.resolveActiveEngine(ctx.chat?.id);
+    await ctx.reply(this.formatModelSummaryHtml(engineTab), {
       parse_mode: "HTML",
-      reply_markup: buildModelOrchestratorKeyboard(this.config.settings.modelDefaults)
+      reply_markup: buildModelOrchestratorKeyboard(this.config.settings, engineTab)
     });
   }
 
   async formatStatusHtml(chatId?: number): Promise<string> {
-    const cdpAvailable = await this.router.cdpDriver.isAvailable();
-    const sttEffective = await this.stt.resolveEffectiveProvider();
-    const agyOk = await this.router.agyCli.isAgyAvailable();
-    const { pinned, all } = await this.router.listSessions(false);
+    const [cdpAvailable, sttEffective, agyOk, claudeVer, codexVer, sessionList] =
+      await Promise.all([
+        this.router.cdpDriver.isAvailable(),
+        this.stt.resolveEffectiveProvider(),
+        this.router.agyCli.isAgyAvailable(),
+        this.router.claudeDriver.getVersion(),
+        this.router.codexDriver.getVersion(),
+        this.router.listSessions(false, undefined, "all")
+      ]);
+
+    const { pinned, all, counts } = sessionList;
     const activeId = chatId
       ? this.router.state.getActiveConversation(chatId)
       : undefined;
+    const activeEngine = this.resolveActiveEngine(chatId);
     const activeSession = activeId ? all.find((s) => s.id === activeId) : undefined;
 
     return [
-      "<b>GravityBot — Статус</b>",
+      "<b>GravityBot v0.2 — Статус</b>",
       `• Telegram: ${
         this.running
           ? `✅ Online${this.botUsername ? ` (@${escapeHtml(this.botUsername)})` : ""}`
           : `❌ Offline${this.lastError ? ` (${escapeHtml(this.lastError)})` : ""}`
       }`,
-      `• Сессии IDE (локальная БД): ✅ ${all.length} (📌 ${pinned.length} закрепл.)`,
-      `• ConversationService (RPC): ${this.router.lsClient.isConfigured() ? "✅ Подключён" : "— чтение через БД + CDP"}`,
-      `• Опциональный CDP: ${this.config.settings.cdp.enabled ? (cdpAvailable ? "✅ Подключён" : "⚠️ Включён, порт не открыт") : "⭕ Выключен"}`,
-      `• Antigravity CLI (agy): ${agyOk ? "✅ Доступен" : "— не установлен"}`,
+      "",
+      "<b>Подключённые системы:</b>",
+      `• ⚡ Antigravity IDE: ✅ ${counts.antigravity} сессий (📌 ${pinned.length}) · CDP: ${
+        this.config.settings.cdp.enabled
+          ? cdpAvailable
+            ? "✅ Подключён"
+            : "⚠️ Порт не открыт"
+          : "⭕ Выкл"
+      }${agyOk ? " · agy ✅" : ""}`,
+      `• 🟠 Claude Code: ${
+        claudeVer
+          ? `✅ ${escapeHtml(claudeVer)} (${counts.claude} сессий · <code>${escapeHtml(this.config.settings.claudeDefaults.model)}</code>)`
+          : "— CLI не найден"
+      }`,
+      `• 🟢 GPT Codex: ${
+        codexVer
+          ? `✅ ${escapeHtml(codexVer)} (${counts.codex} сессий · <code>${escapeHtml(this.config.settings.codexDefaults.model)}</code>)`
+          : "— CLI не найден"
+      }`,
+      "",
+      `• Активный движок: <b>${engineDisplayName(activeEngine)}</b>`,
+      `• Активная сессия: ${
+        activeSession
+          ? `${engineIcon(activeSession.engine)} <b>${escapeHtml(activeSession.title)}</b>`
+          : activeId
+            ? `<code>${escapeHtml(activeId)}</code>`
+            : "не выбрана"
+      }`,
       `• Голос (STT): <code>${this.config.settings.stt.provider}</code> (активен: <code>${sttEffective}</code>)`,
-      `• Удалённые апрувы: ${this.config.settings.remoteApprovals.enabled ? "✅ ВКЛ" : "⭕ ВЫКЛ"}`,
-      `• Активная сессия: ${activeSession ? `<b>${escapeHtml(activeSession.title)}</b>` : activeId ? `<code>${escapeHtml(activeId)}</code>` : "не выбрана"}`
+      `• Удалённые апрувы: ${this.config.settings.remoteApprovals.enabled ? "✅ ВКЛ" : "⭕ ВЫКЛ"}`
     ].join("\n");
   }
 
   /**
-   * Called by the local IPC server whenever hooks.json fires SessionStart,
-   * PreToolUse, PostInvocation, or Stop inside Antigravity IDE.
+   * Called by the local IPC server whenever hooks fire in Antigravity IDE or Claude Code.
    */
   async handleHookEvent(payload: HookPayload): Promise<Record<string, unknown>> {
-    const convId = payload.conversationId;
+    const host: EngineId = payload.host ?? "antigravity";
+    const convId = payload.conversationId ?? payload.session_id;
+    const eventName = payload.hookEventName ?? payload.hook_event_name;
+    const transcriptPath = payload.transcriptPath ?? payload.transcript_path;
+
     if (convId) {
       this.router.state.upsertKnownSession({
         id: convId,
+        engine: host,
         workspacePath: payload.cwd ?? payload.workspacePaths?.[0],
-        transcriptPath: payload.transcriptPath,
+        transcriptPath,
         artifactDir: payload.artifactDirectoryPath,
         modelName: payload.modelName,
         lastSeenAt: new Date().toISOString()
@@ -1250,15 +1547,17 @@ export class GravityTelegramBot {
       return {};
     }
 
-    if (payload.hookEventName === "PreToolUse") {
+    if (eventName === "PreToolUse") {
       if (!this.config.settings.remoteApprovals.enabled) {
         return {};
       }
       const dest = await this.resolveReplyDestination(convId);
       if (!dest) return {};
 
-      const toolName = payload.toolCall?.name ?? "tool";
-      const argsPreview = JSON.stringify(payload.toolCall?.args ?? {}).slice(0, 800);
+      const toolName = payload.toolCall?.name ?? payload.tool_name ?? "tool";
+      const argsPreview = JSON.stringify(
+        payload.toolCall?.args ?? payload.tool_input ?? {}
+      ).slice(0, 800);
 
       const decision = await this.approvals.requestApproval({
         timeoutSeconds: this.config.settings.remoteApprovals.timeoutSeconds,
@@ -1266,10 +1565,10 @@ export class GravityTelegramBot {
           await this.bot.api.sendMessage(
             dest.chatId,
             [
-              `🔐 <b>Запрос разрешения в Antigravity</b>`,
+              `🔐 <b>Запрос разрешения (${engineDisplayName(host)})</b>`,
               `Инструмент: <code>${escapeHtml(toolName)}</code>`,
               `<pre><code>${escapeHtml(argsPreview)}</code></pre>`,
-              `<i>Ответьте за ${this.config.settings.remoteApprovals.timeoutSeconds}с, иначе запрос останется в IDE.</i>`
+              `<i>Ответьте за ${this.config.settings.remoteApprovals.timeoutSeconds}с, иначе запрос останется в IDE/CLI.</i>`
             ].join("\n"),
             {
               parse_mode: "HTML",
@@ -1292,17 +1591,38 @@ export class GravityTelegramBot {
       return {};
     }
 
+    if (host === "claude" && eventName === "Stop" && convId && transcriptPath) {
+      // Skip forwarding if GravityBot itself just dispatched and already replied for this turn
+      const lastDirect = this.recentDirectCliReplies.get(convId);
+      if (lastDirect && Date.now() - lastDirect < 15_000) {
+        return {};
+      }
+      const dest = await this.resolveReplyDestination(convId);
+      if (!dest) return {};
+      const turns = this.router.claudeDriver.readRecentTurns(transcriptPath, 2);
+      const lastAssistant = [...turns].reverse().find((t) => t.role === "assistant");
+      const lastSent = this.router.state.getLastSentStep(convId);
+      if (lastAssistant && lastAssistant.stepIndex > lastSent) {
+        this.router.state.setLastSentStep(convId, lastAssistant.stepIndex);
+        await sendFormattedMarkdown(this.bot.api, dest.chatId, lastAssistant.text, {
+          messageThreadId: dest.messageThreadId,
+          prefixHeader: `🟠 **[Claude Code · ${convId.slice(0, 8)}]**`
+        });
+      }
+      return {};
+    }
+
     if (
-      (payload.hookEventName === "PostInvocation" ||
-        payload.hookEventName === "Stop") &&
+      host === "antigravity" &&
+      (eventName === "PostInvocation" || eventName === "Stop") &&
       convId &&
-      payload.transcriptPath
+      transcriptPath
     ) {
       await this.flushTranscriptToTelegram(
         convId,
-        payload.transcriptPath,
+        transcriptPath,
         payload.artifactDirectoryPath,
-        payload.hookEventName === "Stop"
+        eventName === "Stop"
       );
     }
 

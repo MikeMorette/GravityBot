@@ -2,7 +2,7 @@
   "name": "gravity-bot-ide",
   "displayName": "GravityBot for Antigravity IDE",
   "description": "Status bar, SecretStorage token manager, and lifecycle companion for GravityBot Telegram Bridge in Antigravity IDE.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "MikeMorette",
   "engines": {
     "vscode": "^1.90.0"

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "gravity-bot",
+  "description": "GravityBot local multi-platform Telegram bot & MCP/Hooks bridge for Claude Code, Antigravity IDE, and OpenAI GPT Codex.",
+  "owner": {
+    "name": "MikeMorette"
+  },
+  "plugins": [
+    {
+      "name": "gravity-bot",
+      "source": "./plugin",
+      "description": "Local multi-platform Telegram bot & MCP/Hooks bridge for Claude Code, Antigravity IDE, and OpenAI GPT Codex.",
+      "author": {
+        "name": "MikeMorette",
+        "url": "https://github.com/MikeMorette"
+      },
+      "category": "productivity"
+    }
+  ]
+}

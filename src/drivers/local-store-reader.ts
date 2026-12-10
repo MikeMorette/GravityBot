@@ -253,6 +253,7 @@ export function readLocalAntigravitySessions(
 
         merged.set(id, {
           id,
+          engine: "antigravity",
           title,
           summary: row.preview?.trim() || undefined,
           pinned: Boolean(ann?.pinned),

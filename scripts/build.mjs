@@ -27,17 +27,18 @@ async function main() {
   fs.mkdirSync(path.join(root, "plugin", "dist"), { recursive: true });
   fs.mkdirSync(path.join(root, "vscode-extension", "dist"), { recursive: true });
 
-  // 3. Bundle unified MCP + Telegram Bot daemon
+  // 3. Bundle unified MCP + Telegram Bot daemon (minified for zero-build marketplace installs)
   await esbuild.build({
     entryPoints: [path.join(root, "src", "entry", "main.ts")],
     outfile: path.join(root, "plugin", "dist", "gravity-bot-mcp.mjs"),
     bundle: true,
+    minify: true,
     platform: "node",
     target: "node22",
     format: "esm",
     keepNames: true,
     external: ["node:sqlite"],
-    sourcemap: true,
+    sourcemap: false,
     banner: { js: ESM_REQUIRE_BANNER }
   });
 
@@ -46,6 +47,7 @@ async function main() {
     entryPoints: [path.join(root, "src", "hooks", "hook-relay.ts")],
     outfile: path.join(root, "plugin", "dist", "hook-relay.mjs"),
     bundle: true,
+    minify: true,
     platform: "node",
     target: "node22",
     format: "esm",
@@ -53,6 +55,12 @@ async function main() {
     external: ["node:sqlite"],
     sourcemap: false
   });
+
+  // Clean up any stale sourcemaps in plugin/dist
+  for (const mapFile of ["gravity-bot-mcp.mjs.map", "hook-relay.mjs.map"]) {
+    const p = path.join(root, "plugin", "dist", mapFile);
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  }
 
   // 5. Bundle VS Code / Antigravity IDE companion extension
   await esbuild.build({

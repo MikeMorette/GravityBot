@@ -1,7 +1,39 @@
 import fs from "node:fs";
+import type { EngineId } from "../config/schema.js";
 import { resolvePaths } from "../runtime/paths.js";
 import { sendIpcRequest } from "../runtime/singleton-ipc.js";
 import type { HookPayload } from "./types.js";
+
+function parseHostArg(argv: string[]): EngineId {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--host" && argv[i + 1]) {
+      const val = argv[i + 1]!.toLowerCase();
+      if (val === "claude" || val === "codex" || val === "antigravity") {
+        return val;
+      }
+    }
+  }
+  return "antigravity";
+}
+
+function normalizePayload(rawPayload: HookPayload, host: EngineId): HookPayload {
+  const normalized: HookPayload = {
+    ...rawPayload,
+    host: rawPayload.host ?? host,
+    conversationId: rawPayload.conversationId ?? rawPayload.session_id,
+    hookEventName: rawPayload.hookEventName ?? rawPayload.hook_event_name,
+    transcriptPath: rawPayload.transcriptPath ?? rawPayload.transcript_path
+  };
+
+  if (!normalized.toolCall && rawPayload.tool_name) {
+    normalized.toolCall = {
+      name: rawPayload.tool_name,
+      args: rawPayload.tool_input
+    };
+  }
+
+  return normalized;
+}
 
 async function readStdin(timeoutMs = 2000): Promise<string> {
   return new Promise<string>((resolve) => {
@@ -25,20 +57,22 @@ async function readStdin(timeoutMs = 2000): Promise<string> {
 }
 
 async function main(): Promise<void> {
+  const host = parseHostArg(process.argv.slice(2));
   const raw = (await readStdin()).trim();
   if (!raw) {
     process.stdout.write("{}\n");
     return;
   }
 
-  let payload: HookPayload;
+  let parsedRaw: HookPayload;
   try {
-    payload = JSON.parse(raw) as HookPayload;
+    parsedRaw = JSON.parse(raw) as HookPayload;
   } catch {
     process.stdout.write("{}\n");
     return;
   }
 
+  const payload = normalizePayload(parsedRaw, host);
   const paths = resolvePaths();
   const isPreTool = payload.hookEventName === "PreToolUse";
   const defaultOutput = isPreTool ? JSON.stringify({ decision: "ask" }) : "{}";
@@ -82,7 +116,7 @@ async function main(): Promise<void> {
       }
     }
   } catch {
-    // Strictly fail-open: never disrupt Antigravity IDE hooks.
+    // Strictly fail-open: never disrupt Antigravity IDE / Claude Code / Codex hooks.
   }
 
   process.stdout.write(defaultOutput + "\n");

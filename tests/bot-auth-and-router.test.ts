@@ -2,6 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  loadRuntimeConfig,
+  saveSharedCredentials
+} from "../src/config/loader.js";
 import { PersistedSettingsSchema } from "../src/config/schema.js";
 import { CdpDriver } from "../src/drivers/cdp/cdp-driver.js";
 import { ConversationServiceClient } from "../src/drivers/conversation-service.js";
@@ -9,6 +13,7 @@ import { SessionRouter } from "../src/drivers/router.js";
 import { Logger, redactSecrets } from "../src/runtime/logger.js";
 import {
   isPathWithin,
+  migrateLegacyDataIfNeeded,
   resolvePaths,
   sanitizeFilename
 } from "../src/runtime/paths.js";
@@ -54,6 +59,9 @@ describe("Security allowlist, secret redaction, path containment & SessionRouter
     const paths = resolvePaths(dir);
     paths.appDataDirs = [];
     paths.brainDirs = [];
+    paths.claudeProjectsDir = path.join(dir, "no-claude");
+    paths.codexDbPath = path.join(dir, "no-codex.db");
+    paths.codexSessionsDir = path.join(dir, "no-codex-sessions");
     const settings = PersistedSettingsSchema.parse({});
     const state = new StateStore(paths);
     const logger = new Logger({ logPath: paths.logPath, writeToStderr: false });
@@ -163,5 +171,114 @@ describe("Security allowlist, secret redaction, path containment & SessionRouter
     expect(written).toContain("Inner boom");
     expect(written).not.toContain("AAHsecretTokenValue");
     expect(written).toContain("[REDACTED_TG_TOKEN]");
+  });
+
+  it("shares credentials across hosts, ignores unexpanded template vars, and migrates legacy settings", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "gb-shared-"));
+    tempDirs.push(root);
+    const dataDir = path.join(root, "gravity-bot");
+    const legacyDir = path.join(root, "legacy-agy");
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyDir, "settings.json"),
+      JSON.stringify({ cdp: { enabled: true, port: 9335 } })
+    );
+
+    const paths = resolvePaths(dataDir);
+    paths.legacyDataDirs = [legacyDir];
+    migrateLegacyDataIfNeeded(paths);
+
+    // 1. First host passes env creds -> auto-synced to credentials.json
+    const cfg1 = loadRuntimeConfig(paths, {
+      TELEGRAM_BOT_TOKEN: "999999:AAFakeSharedToken1234567890",
+      TELEGRAM_ALLOWED_USER_ID: "424242"
+    });
+    expect(cfg1.settings.cdp.enabled).toBe(true);
+    expect(cfg1.settings.cdp.port).toBe(9335);
+    expect(fs.existsSync(paths.credentialsPath)).toBe(true);
+
+    // 2. Second host (e.g. Claude Code / Codex) passes unexpanded template placeholders -> falls back to shared credentials.json
+    const cfg2 = loadRuntimeConfig(paths, {
+      TELEGRAM_BOT_TOKEN: "${CLAUDE_PLUGIN_OPTION_TELEGRAM_BOT_TOKEN}",
+      TELEGRAM_ALLOWED_USER_ID: "${CLAUDE_PLUGIN_OPTION_ALLOWED_USER_ID}"
+    });
+    expect(cfg2.telegramBotToken).toBe("999999:AAFakeSharedToken1234567890");
+    expect(cfg2.allowedUserIds).toEqual([424242]);
+
+    // 3. Explicit saveSharedCredentials merges cleanly
+    saveSharedCredentials(paths, { geminiApiKey: "AIzaSyFakeKey123456" });
+    const cfg3 = loadRuntimeConfig(paths, {});
+    expect(cfg3.telegramBotToken).toBe("999999:AAFakeSharedToken1234567890");
+    expect(cfg3.settings.stt.geminiApiKey).toBe("AIzaSyFakeKey123456");
+  });
+
+  it("aggregates and filters sessions across Antigravity, Claude Code, and Codex in SessionRouter", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gb-multi-router-"));
+    tempDirs.push(dir);
+    const paths = resolvePaths(dir);
+    paths.appDataDirs = [];
+    paths.brainDirs = [];
+    paths.claudeProjectsDir = path.join(dir, "claude-projects");
+    paths.codexDbPath = path.join(dir, "missing-codex.db");
+    paths.codexSessionsDir = path.join(dir, "codex-sessions");
+
+    const claudeProj = path.join(paths.claudeProjectsDir, "-Users-mike-repo");
+    fs.mkdirSync(claudeProj, { recursive: true });
+    fs.writeFileSync(
+      path.join(claudeProj, "cl-11111111-1111-1111-1111-111111111111.jsonl"),
+      JSON.stringify({
+        type: "user",
+        sessionId: "cl-11111111-1111-1111-1111-111111111111",
+        message: { role: "user", content: "Claude Debug Task" }
+      }) + "\n"
+    );
+
+    const codexDay = path.join(paths.codexSessionsDir, "2026", "12", "11");
+    fs.mkdirSync(codexDay, { recursive: true });
+    fs.writeFileSync(
+      path.join(
+        codexDay,
+        "rollout-2026-12-11T00-00-00-cx-22222222-2222-2222-2222-222222222222.jsonl"
+      ),
+      [
+        JSON.stringify({
+          type: "session_meta",
+          payload: { id: "cx-22222222-2222-2222-2222-222222222222", cwd: "/Users/mike/repo" }
+        }),
+        JSON.stringify({
+          type: "event_msg",
+          payload: { type: "user_message", message: "Codex API Refactor" }
+        })
+      ].join("\n") + "\n"
+    );
+
+    const state = new StateStore(paths);
+    state.upsertKnownSession({
+      id: "ag-33333333",
+      engine: "antigravity",
+      title: "Antigravity Session",
+      pinned: true,
+      lastSeenAt: "2026-12-11T00:00:00Z"
+    });
+
+    const router = new SessionRouter({
+      paths,
+      settings: PersistedSettingsSchema.parse({}),
+      state,
+      lsClient: new ConversationServiceClient({}),
+      cdpDriver: new CdpDriver({ enabled: false, host: "127.0.0.1", port: 9334 }),
+      logger: new Logger({ logPath: paths.logPath, writeToStderr: false })
+    });
+
+    const allRes = await router.listSessions(false, undefined, "all");
+    expect(allRes.counts).toEqual({ antigravity: 1, claude: 1, codex: 1 });
+    expect(allRes.all).toHaveLength(3);
+
+    const claudeOnly = await router.listSessions(false, undefined, "claude");
+    expect(claudeOnly.all.map((s) => s.title)).toEqual(["Claude Debug Task"]);
+    expect(claudeOnly.counts).toEqual({ antigravity: 1, claude: 1, codex: 1 });
+
+    const codexOnly = await router.listSessions(false, undefined, "codex");
+    expect(codexOnly.all.map((s) => s.title)).toEqual(["Codex API Refactor"]);
   });
 });

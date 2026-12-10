@@ -1,9 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { ensureDir, type GravityPaths } from "./paths.js";
+import type { EngineId } from "../config/schema.js";
+import {
+  ensureDir,
+  migrateLegacyDataIfNeeded,
+  type GravityPaths
+} from "./paths.js";
 
 export interface KnownSessionMeta {
   id: string;
+  engine?: EngineId;
   title?: string;
   summary?: string;
   pinned?: boolean;
@@ -17,6 +23,7 @@ export interface KnownSessionMeta {
 
 export interface PersistedState {
   activeConversationByChat: Record<string, string>;
+  activeEngineByChat: Record<string, EngineId>;
   topicToConversation: Record<string, string>;
   conversationToTopic: Record<string, number>;
   lastSentStepByConversation: Record<string, number>;
@@ -26,6 +33,7 @@ export interface PersistedState {
 
 const DEFAULT_STATE: PersistedState = {
   activeConversationByChat: {},
+  activeEngineByChat: {},
   topicToConversation: {},
   conversationToTopic: {},
   lastSentStepByConversation: {},
@@ -38,6 +46,7 @@ export class StateStore {
 
   constructor(paths: GravityPaths) {
     this.paths = paths;
+    migrateLegacyDataIfNeeded(paths);
     this.state = this.load();
   }
 
@@ -50,6 +59,7 @@ export class StateStore {
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
       return {
         activeConversationByChat: parsed.activeConversationByChat ?? {},
+        activeEngineByChat: parsed.activeEngineByChat ?? {},
         topicToConversation: parsed.topicToConversation ?? {},
         conversationToTopic: parsed.conversationToTopic ?? {},
         lastSentStepByConversation: parsed.lastSentStepByConversation ?? {},
@@ -90,6 +100,22 @@ export class StateStore {
 
   setActiveConversation(chatId: number, conversationId: string): void {
     this.state.activeConversationByChat[String(chatId)] = conversationId;
+    this.save();
+  }
+
+  clearActiveConversation(chatId: number): void {
+    if (String(chatId) in this.state.activeConversationByChat) {
+      delete this.state.activeConversationByChat[String(chatId)];
+      this.save();
+    }
+  }
+
+  getActiveEngine(chatId: number): EngineId | undefined {
+    return this.state.activeEngineByChat[String(chatId)];
+  }
+
+  setActiveEngine(chatId: number, engine: EngineId): void {
+    this.state.activeEngineByChat[String(chatId)] = engine;
     this.save();
   }
 

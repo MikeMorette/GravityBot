@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "gravity_bot": {
+      "command": "node",
+      "args": ["./dist/gravity-bot-mcp.mjs", "--mode", "mcp", "--host", "codex"],
+      "env_vars": [
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_ALLOWED_USER_ID",
+        "GEMINI_API_KEY",
+        "HOME",
+        "PATH"
+      ],
+      "startup_timeout_sec": 15,
+      "tool_timeout_sec": 600
+    }
+  }
+}

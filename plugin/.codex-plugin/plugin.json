@@ -1,0 +1,38 @@
+{
+  "name": "gravity-bot",
+  "version": "0.2.0",
+  "description": "Local multi-platform Telegram bot & MCP bridge for OpenAI GPT Codex, Claude Code, and Antigravity IDE.",
+  "author": {
+    "name": "MikeMorette",
+    "url": "https://github.com/MikeMorette"
+  },
+  "repository": "https://github.com/MikeMorette/GravityBot",
+  "license": "MIT",
+  "keywords": [
+    "telegram",
+    "bot",
+    "mcp",
+    "bridge",
+    "codex",
+    "claude",
+    "antigravity"
+  ],
+  "mcpServers": "./mcp.codex.json",
+  "skills": "./skills",
+  "interface": {
+    "displayName": "GravityBot",
+    "shortDescription": "Control Codex, Claude Code & Antigravity IDE from Telegram",
+    "longDescription": "Local multi-platform Telegram bot and MCP bridge. Browse and resume sessions across OpenAI GPT Codex, Claude Code, and Antigravity IDE, send text, files, images, and voice notes, switch models/effort/Orchestrator, and exchange files or confirmations directly in Telegram.",
+    "developerName": "MikeMorette",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "brandColor": "#38BDF8",
+    "composerIcon": "./assets/logo.svg",
+    "logo": "./assets/logo.svg",
+    "defaultPrompt": [
+      "Check GravityBot Telegram bridge status across Codex, Claude Code, and Antigravity IDE",
+      "Send the latest project summary file to my Telegram chat",
+      "Ask me in Telegram how to proceed with the next step"
+    ]
+  }
+}

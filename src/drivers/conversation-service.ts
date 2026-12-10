@@ -41,6 +41,7 @@ function mapRawConversation(raw: RawConversation): SessionInfo {
 
   return {
     id: raw.id,
+    engine: "antigravity",
     title,
     summary: raw.state?.summary,
     pinned: Boolean(raw.annotations?.pinned),

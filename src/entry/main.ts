@@ -1,4 +1,5 @@
 import { loadRuntimeConfig } from "../config/loader.js";
+import type { EngineId } from "../config/schema.js";
 import { CdpDriver } from "../drivers/cdp/cdp-driver.js";
 import { ConversationServiceClient } from "../drivers/conversation-service.js";
 import { SessionRouter } from "../drivers/router.js";
@@ -17,10 +18,12 @@ import { SttService } from "../voice/stt-service.js";
 
 function parseCliArgs(argv: string[]): {
   mode: "mcp" | "daemon";
+  host: EngineId;
   help: boolean;
   dataDir?: string;
 } {
   let mode: "mcp" | "daemon" = "mcp";
+  let host: EngineId = "antigravity";
   let help = false;
   let dataDir: string | undefined;
 
@@ -31,26 +34,32 @@ function parseCliArgs(argv: string[]): {
     } else if (arg === "--mode" && argv[i + 1]) {
       const m = argv[++i];
       if (m === "daemon" || m === "mcp") mode = m;
+    } else if (arg === "--host" && argv[i + 1]) {
+      const h = argv[++i]?.toLowerCase();
+      if (h === "antigravity" || h === "claude" || h === "codex") {
+        host = h;
+      }
     } else if (arg === "--data-dir" && argv[i + 1]) {
       dataDir = argv[++i];
     }
   }
-  return { mode, help, dataDir };
+  return { mode, host, help, dataDir };
 }
 
 function printHelp(): void {
   process.stderr.write(
     [
-      "GravityBot — Antigravity IDE Telegram Bot & MCP/Hooks/CDP Bridge",
+      "GravityBot — Multi-Platform Telegram Bot & MCP/Hooks/CDP Bridge",
+      "Supports Antigravity IDE, Claude Code, and OpenAI GPT Codex",
       "",
       "Usage:",
-      "  gravity-bot-mcp [--mode mcp|daemon] [--data-dir <path>] [--help]",
+      "  gravity-bot-mcp [--mode mcp|daemon] [--host antigravity|claude|codex] [--data-dir <path>] [--help]",
       "",
       "Modes:",
-      "  mcp     Run as Antigravity plugin stdio MCP server + singleton Telegram leader (default)",
+      "  mcp     Run as stdio MCP server + singleton Telegram leader (default)",
       "  daemon  Run as standalone/extension background daemon without MCP stdio",
       "",
-      "Environment variables:",
+      "Environment variables (or ~/.gravity-bot/credentials.json):",
       "  TELEGRAM_BOT_TOKEN         Bot token from @BotFather",
       "  TELEGRAM_ALLOWED_USER_ID   Comma-separated numeric Telegram user IDs",
       "  CDP_ENABLED / CDP_PORT     Optional Chrome DevTools Protocol settings (default port 9334)",
@@ -167,6 +176,7 @@ async function main(): Promise<void> {
         const cdpOk = await cdpDriver.isAvailable();
         return {
           pid: process.pid,
+          host: cli.host,
           telegramRunning: Boolean(tgBot?.isRunning()),
           botUsername: tgBot?.getBotUsername(),
           lsConnected: lsClient.isConfigured(),
@@ -195,10 +205,14 @@ async function main(): Promise<void> {
     }
   });
 
-  logger.info(`GravityBot started in ${cli.mode} mode as ${election.role}`, {
-    pid: process.pid,
-    dataDir: paths.dataDir
-  });
+  logger.info(
+    `GravityBot started in ${cli.mode} mode (host=${cli.host}) as ${election.role}`,
+    {
+      pid: process.pid,
+      host: cli.host,
+      dataDir: paths.dataDir
+    }
+  );
 
   if (election.role === "follower" && config.lsAddress && config.csrfToken) {
     await sendIpcRequest(

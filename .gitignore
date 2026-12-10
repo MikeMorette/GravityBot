@@ -1,6 +1,6 @@
 node_modules/
-dist/
-plugin/dist/
+/dist/
+plugin/dist/*.map
 vscode-extension/dist/
 vscode-extension/node_modules/
 *.vsix

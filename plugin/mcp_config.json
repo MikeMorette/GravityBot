@@ -2,7 +2,7 @@
   "mcpServers": {
     "bridge": {
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/dist/gravity-bot-mcp.mjs", "--mode", "mcp"],
+      "args": ["${PLUGIN_ROOT}/dist/gravity-bot-mcp.mjs", "--mode", "mcp", "--host", "antigravity"],
       "env": {
         "TELEGRAM_BOT_TOKEN": "${TELEGRAM_BOT_TOKEN}",
         "TELEGRAM_ALLOWED_USER_ID": "${TELEGRAM_ALLOWED_USER_ID}"

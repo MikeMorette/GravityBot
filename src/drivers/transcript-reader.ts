@@ -234,6 +234,7 @@ export function scanDiskSessions(brainDirs: string[], limit = 30): SessionInfo[]
 
       results.set(entry.name, {
         id: entry.name,
+        engine: "antigravity",
         title,
         pinned: false,
         starred: false,

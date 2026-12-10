@@ -1,0 +1,28 @@
+{
+  "name": "gravity-bot",
+  "version": "0.2.0",
+  "description": "Local multi-platform Telegram bot & MCP/Hooks bridge for Claude Code, Antigravity IDE, and OpenAI GPT Codex.",
+  "author": {
+    "name": "MikeMorette",
+    "url": "https://github.com/MikeMorette"
+  },
+  "repository": "https://github.com/MikeMorette/GravityBot",
+  "license": "MIT",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "userConfig": {
+    "telegram_bot_token": {
+      "title": "Telegram Bot Token",
+      "description": "Telegram Bot Token from @BotFather (optional if already saved in ~/.gravity-bot/credentials.json)",
+      "type": "string",
+      "sensitive": true,
+      "default": ""
+    },
+    "allowed_user_id": {
+      "title": "Allowed Telegram User ID(s)",
+      "description": "Comma-separated numeric Telegram user ID(s) from @userinfobot (optional if already saved in ~/.gravity-bot/credentials.json)",
+      "type": "string",
+      "default": ""
+    }
+  }
+}

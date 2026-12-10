@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "gravity-bot",
   "displayName": "GravityBot",
-  "version": "0.1.0",
-  "description": "Local Telegram bot bridge for Antigravity IDE: manage pinned and regular sessions, send files/images/voice notes, switch models/Orchestrator, and approve actions from Telegram.",
+  "version": "0.2.0",
+  "description": "Local multi-platform Telegram bot bridge for Antigravity IDE, Claude Code, and OpenAI GPT Codex: manage sessions across all systems, send files/images/voice notes, switch models/Orchestrator, and approve actions from Telegram.",
   "author": {
     "name": "MikeMorette",
     "url": "https://github.com/MikeMorette"
