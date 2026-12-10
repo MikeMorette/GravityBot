@@ -36,6 +36,7 @@ async function main() {
     target: "node22",
     format: "esm",
     keepNames: true,
+    external: ["node:sqlite"],
     sourcemap: true,
     banner: { js: ESM_REQUIRE_BANNER }
   });
@@ -49,6 +50,7 @@ async function main() {
     target: "node22",
     format: "esm",
     keepNames: true,
+    external: ["node:sqlite"],
     sourcemap: false
   });
 

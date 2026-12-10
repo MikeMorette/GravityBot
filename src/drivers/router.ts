@@ -7,6 +7,7 @@ import type { Logger } from "../runtime/logger.js";
 import { AgyCliDriver } from "./agy-cli-driver.js";
 import type { CdpDriver } from "./cdp/cdp-driver.js";
 import type { ConversationServiceClient } from "./conversation-service.js";
+import { readLocalAntigravitySessions } from "./local-store-reader.js";
 import {
   resolveTranscriptPathForBrainDir,
   scanDiskSessions
@@ -64,14 +65,17 @@ export class SessionRouter {
     this.defaultProjectId = options.defaultProjectId;
   }
 
-  async listSessions(includeArchived = false): Promise<{
+  async listSessions(
+    includeArchived = false,
+    query?: string
+  ): Promise<{
     pinned: SessionInfo[];
     regular: SessionInfo[];
     all: SessionInfo[];
   }> {
     const merged = new Map<string, SessionInfo>();
 
-    // 1. Primary: official ConversationService
+    // 1. Primary: official ConversationService (when RPC credentials are active)
     if (this.lsClient.isConfigured()) {
       try {
         const lsSessions = await this.lsClient.listConversations({
@@ -89,11 +93,37 @@ export class SessionRouter {
           });
         }
       } catch (err) {
-        this.logger.warn("ConversationService.listConversations failed; using fallback", err);
+        this.logger.warn("ConversationService.listConversations failed; using local DB", err);
       }
     }
 
-    // 2. Known sessions observed via hooks
+    // 2. Always enrich/load from Antigravity's local read-only SQLite + annotations/*.pbtxt
+    const localSessions = readLocalAntigravitySessions(this.paths.appDataDirs, {
+      includeArchived,
+      limit: 250
+    });
+    for (const local of localSessions) {
+      const existing = merged.get(local.id);
+      if (existing) {
+        merged.set(local.id, {
+          ...existing,
+          title:
+            existing.title && !existing.title.startsWith("Session ")
+              ? existing.title
+              : local.title,
+          summary: existing.summary ?? local.summary,
+          pinned: existing.pinned || local.pinned,
+          starred: existing.starred || local.starred,
+          workspacePath: existing.workspacePath ?? local.workspacePath,
+          transcriptPath: existing.transcriptPath ?? local.transcriptPath,
+          artifactDir: existing.artifactDir ?? local.artifactDir
+        });
+      } else {
+        merged.set(local.id, local);
+      }
+    }
+
+    // 3. Known sessions observed via hooks (enrich paths without overwriting real titles/pins)
     for (const known of this.state.listKnownSessions()) {
       const existing = merged.get(known.id);
       if (existing) {
@@ -123,19 +153,31 @@ export class SessionRouter {
       }
     }
 
-    // 3. Disk brain directory fallback when LS hasn't returned anything
+    // 4. Raw brain directory fallback only if neither LS nor SQLite returned anything
     if (merged.size === 0) {
       for (const diskSession of scanDiskSessions(this.paths.brainDirs, 40)) {
         merged.set(diskSession.id, diskSession);
       }
     }
 
-    const all = Array.from(merged.values())
-      .filter((s) => includeArchived || !s.archived)
-      .sort((a, b) => (b.updateTime ?? "").localeCompare(a.updateTime ?? ""));
+    const q = query?.trim().toLowerCase();
+    const filtered = Array.from(merged.values()).filter((s) => {
+      if (!includeArchived && s.archived) return false;
+      if (!q) return true;
+      return (
+        s.title.toLowerCase().includes(q) ||
+        (s.summary?.toLowerCase().includes(q) ?? false) ||
+        (s.workspacePath?.toLowerCase().includes(q) ?? false) ||
+        s.id.toLowerCase().includes(q)
+      );
+    });
 
-    const pinned = all.filter((s) => s.pinned);
-    const regular = all.filter((s) => !s.pinned);
+    const sortByRecent = (a: SessionInfo, b: SessionInfo) =>
+      (b.updateTime ?? "").localeCompare(a.updateTime ?? "");
+
+    const pinned = filtered.filter((s) => s.pinned).sort(sortByRecent);
+    const regular = filtered.filter((s) => !s.pinned).sort(sortByRecent);
+    const all = [...pinned, ...regular];
 
     return { pinned, regular, all };
   }

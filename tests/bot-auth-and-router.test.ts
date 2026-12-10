@@ -52,6 +52,8 @@ describe("Security allowlist, secret redaction, path containment & SessionRouter
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gb-router-"));
     tempDirs.push(dir);
     const paths = resolvePaths(dir);
+    paths.appDataDirs = [];
+    paths.brainDirs = [];
     const settings = PersistedSettingsSchema.parse({});
     const state = new StateStore(paths);
     const logger = new Logger({ logPath: paths.logPath, writeToStderr: false });

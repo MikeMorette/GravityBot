@@ -28,6 +28,7 @@ import {
   buildSessionActionsKeyboard,
   buildSessionsKeyboard,
   buildSettingsKeyboard,
+  type SessionsFilterTab,
   REPLY_BTN_MODEL,
   REPLY_BTN_NEW,
   REPLY_BTN_SESSIONS,
@@ -333,7 +334,8 @@ export class GravityTelegramBot {
     });
 
     this.bot.command("sessions", async (ctx) => {
-      await this.showSessionsMenu(ctx, 0);
+      const query = ctx.match?.trim() || undefined;
+      await this.showSessionsMenu(ctx, 0, false, "all", query);
     });
 
     this.bot.command("new", async (ctx) => {
@@ -617,9 +619,25 @@ export class GravityTelegramBot {
         const action = parts[1];
         const target = parts.slice(2).join(":");
 
+        if (action === "tab") {
+          const tab: SessionsFilterTab =
+            target === "pinned" || target === "regular" ? target : "all";
+          await ctx.answerCallbackQuery();
+          await this.showSessionsMenu(ctx, 0, true, tab);
+          return;
+        }
+        if (action === "list") {
+          const tabRaw = parts[2];
+          const pageNum = Number(parts[3]) || 0;
+          const tab: SessionsFilterTab =
+            tabRaw === "pinned" || tabRaw === "regular" ? tabRaw : "all";
+          await ctx.answerCallbackQuery();
+          await this.showSessionsMenu(ctx, pageNum, true, tab);
+          return;
+        }
         if (action === "page") {
           await ctx.answerCallbackQuery();
-          await this.showSessionsMenu(ctx, Number(target) || 0, true);
+          await this.showSessionsMenu(ctx, Number(target) || 0, true, "all");
           return;
         }
         if (action === "new") {
@@ -637,12 +655,15 @@ export class GravityTelegramBot {
           const activeId = ctx.chat
             ? this.router.state.getActiveConversation(ctx.chat.id)
             : undefined;
+          const wsName = session.workspacePath
+            ? path.basename(session.workspacePath)
+            : undefined;
           await ctx.editMessageText(
             [
               `<b>${session.pinned ? "📌 " : ""}${escapeHtml(session.title)}</b>`,
-              `ID: <code>${escapeHtml(session.id)}</code>`,
+              wsName ? `Проект: <code>${escapeHtml(wsName)}</code>` : "",
               `Статус: <code>${escapeHtml(session.runState)}</code>`,
-              session.projectId ? `Проект: <code>${escapeHtml(session.projectId)}</code>` : ""
+              `ID: <code>${escapeHtml(session.id)}</code>`
             ]
               .filter(Boolean)
               .join("\n"),
@@ -1056,20 +1077,32 @@ export class GravityTelegramBot {
   private async showSessionsMenu(
     ctx: Context,
     page: number,
-    edit = false
+    edit = false,
+    filter: SessionsFilterTab = "all",
+    query?: string
   ): Promise<void> {
-    const { pinned, regular } = await this.router.listSessions(false);
+    const { pinned, regular, all } = await this.router.listSessions(false, query);
     const activeId = ctx.chat
       ? this.router.state.getActiveConversation(ctx.chat.id)
       : undefined;
+    const activeSession = activeId ? all.find((s) => s.id === activeId) : undefined;
 
     const text = [
-      `<b>Сессии Antigravity</b>`,
+      `<b>Сессии Antigravity</b>${query ? ` · поиск: <code>${escapeHtml(query)}</code>` : ""}`,
       `📌 Закреплённые: <b>${pinned.length}</b> · 🕒 Обычные: <b>${regular.length}</b>`,
-      activeId ? `Текущая: <code>${escapeHtml(activeId.slice(0, 12))}…</code>` : "Текущая не выбрана"
+      activeId
+        ? `Текущая: <b>${escapeHtml(activeSession?.title ?? activeId.slice(0, 12))}</b>`
+        : "Текущая не выбрана",
+      `<i>Подсказка: /sessions &lt;слово&gt; для быстрого поиска</i>`
     ].join("\n");
 
-    const kb = buildSessionsKeyboard({ pinned, regular, activeId, page });
+    const kb = buildSessionsKeyboard({
+      pinned,
+      regular,
+      activeId,
+      filter,
+      page
+    });
     if (edit) {
       await ctx
         .editMessageText(text, { parse_mode: "HTML", reply_markup: kb })
@@ -1166,9 +1199,11 @@ export class GravityTelegramBot {
     const cdpAvailable = await this.router.cdpDriver.isAvailable();
     const sttEffective = await this.stt.resolveEffectiveProvider();
     const agyOk = await this.router.agyCli.isAgyAvailable();
+    const { pinned, all } = await this.router.listSessions(false);
     const activeId = chatId
       ? this.router.state.getActiveConversation(chatId)
       : undefined;
+    const activeSession = activeId ? all.find((s) => s.id === activeId) : undefined;
 
     return [
       "<b>GravityBot — Статус</b>",
@@ -1177,12 +1212,13 @@ export class GravityTelegramBot {
           ? `✅ Online${this.botUsername ? ` (@${escapeHtml(this.botUsername)})` : ""}`
           : `❌ Offline${this.lastError ? ` (${escapeHtml(this.lastError)})` : ""}`
       }`,
-      `• ConversationService (LS): ${this.router.lsClient.isConfigured() ? "✅ Подключён" : "⏳ Ожидает события IDE"}`,
+      `• Сессии IDE (локальная БД): ✅ ${all.length} (📌 ${pinned.length} закрепл.)`,
+      `• ConversationService (RPC): ${this.router.lsClient.isConfigured() ? "✅ Подключён" : "— чтение через БД + CDP"}`,
       `• Опциональный CDP: ${this.config.settings.cdp.enabled ? (cdpAvailable ? "✅ Подключён" : "⚠️ Включён, порт не открыт") : "⭕ Выключен"}`,
       `• Antigravity CLI (agy): ${agyOk ? "✅ Доступен" : "— не установлен"}`,
       `• Голос (STT): <code>${this.config.settings.stt.provider}</code> (активен: <code>${sttEffective}</code>)`,
       `• Удалённые апрувы: ${this.config.settings.remoteApprovals.enabled ? "✅ ВКЛ" : "⭕ ВЫКЛ"}`,
-      `• Активная сессия: ${activeId ? `<code>${escapeHtml(activeId)}</code>` : "не выбрана"}`
+      `• Активная сессия: ${activeSession ? `<b>${escapeHtml(activeSession.title)}</b>` : activeId ? `<code>${escapeHtml(activeId)}</code>` : "не выбрана"}`
     ].join("\n");
   }
 

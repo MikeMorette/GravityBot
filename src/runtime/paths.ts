@@ -11,6 +11,7 @@ export interface GravityPaths {
   logPath: string;
   cdpSelectorsPath: string;
   defaultUploadsDir: string;
+  appDataDirs: string[];
   brainDirs: string[];
 }
 
@@ -22,10 +23,12 @@ export function resolvePaths(customDataDir?: string): GravityPaths {
     process.env.GRAVITY_BOT_DATA_DIR ??
     path.join(home, ".gemini", "antigravity-ide", "plugin_data", "gravity-bot");
 
-  const brainDirs = [
-    path.join(home, ".gemini", "antigravity-ide", "brain"),
-    path.join(home, ".gemini", "antigravity", "brain")
+  const appDataDirs = [
+    path.join(home, ".gemini", "antigravity"),
+    path.join(home, ".gemini", "antigravity-ide")
   ];
+
+  const brainDirs = appDataDirs.map((dir) => path.join(dir, "brain"));
 
   return {
     dataDir,
@@ -36,6 +39,7 @@ export function resolvePaths(customDataDir?: string): GravityPaths {
     logPath: path.join(dataDir, "gravity-bot.log"),
     cdpSelectorsPath: path.join(dataDir, "cdp-selectors.json"),
     defaultUploadsDir: path.join(dataDir, "uploads"),
+    appDataDirs,
     brainDirs
   };
 }

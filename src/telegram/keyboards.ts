@@ -41,50 +41,66 @@ function runStateIcon(session: SessionInfo): string {
   return "🟢";
 }
 
+export type SessionsFilterTab = "all" | "pinned" | "regular";
+
 export function buildSessionsKeyboard(options: {
   pinned: SessionInfo[];
   regular: SessionInfo[];
   activeId?: string;
+  filter?: SessionsFilterTab;
   page: number;
   pageSize?: number;
 }): InlineKeyboard {
   const kb = new InlineKeyboard();
-  const pageSize = options.pageSize ?? 8;
+  const filter: SessionsFilterTab = options.filter ?? "all";
+  const pageSize = options.pageSize ?? 10;
 
-  if (options.pinned.length > 0 && options.page === 0) {
-    for (const s of options.pinned.slice(0, 6)) {
-      const mark = s.id === options.activeId ? "✅ " : "";
-      kb.text(
-        `${mark}📌 ${runStateIcon(s)} ${truncateLabel(s.title, 26)}`,
-        `sess:open:${s.id}`
-      ).row();
-    }
-  }
+  const totalAll = options.pinned.length + options.regular.length;
+  kb.text(
+    `${filter === "pinned" ? "• " : ""}📌 Закреп. (${options.pinned.length})`,
+    "sess:tab:pinned"
+  )
+    .text(
+      `${filter === "regular" ? "• " : ""}🕒 Обычные (${options.regular.length})`,
+      "sess:tab:regular"
+    )
+    .text(`${filter === "all" ? "• " : ""}📋 Все (${totalAll})`, "sess:tab:all")
+    .row();
 
-  const start = options.page * pageSize;
-  const slice = options.regular.slice(start, start + pageSize);
+  const items: SessionInfo[] =
+    filter === "pinned"
+      ? options.pinned
+      : filter === "regular"
+        ? options.regular
+        : [...options.pinned, ...options.regular];
+
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const safePage = Math.min(Math.max(0, options.page), totalPages - 1);
+  const start = safePage * pageSize;
+  const slice = items.slice(start, start + pageSize);
+
   for (const s of slice) {
-    const mark = s.id === options.activeId ? "✅ " : "";
+    const activeMark = s.id === options.activeId ? "✅ " : "";
+    const pinMark = s.pinned ? "📌 " : "";
     kb.text(
-      `${mark}${runStateIcon(s)} ${truncateLabel(s.title, 28)}`,
+      `${activeMark}${pinMark}${runStateIcon(s)} ${truncateLabel(s.title, 36)}`,
       `sess:open:${s.id}`
     ).row();
   }
 
-  const totalPages = Math.max(1, Math.ceil(options.regular.length / pageSize));
   if (totalPages > 1) {
-    if (options.page > 0) {
-      kb.text("◀️ Назад", `sess:page:${options.page - 1}`);
+    if (safePage > 0) {
+      kb.text("◀️ Назад", `sess:list:${filter}:${safePage - 1}`);
     }
-    kb.text(`${options.page + 1}/${totalPages}`, "noop");
-    if (options.page + 1 < totalPages) {
-      kb.text("Вперёд ▶️", `sess:page:${options.page + 1}`);
+    kb.text(`${safePage + 1}/${totalPages}`, "noop");
+    if (safePage + 1 < totalPages) {
+      kb.text("Вперёд ▶️", `sess:list:${filter}:${safePage + 1}`);
     }
     kb.row();
   }
 
   kb.text("➕ Новая сессия", "sess:new")
-    .text("🔄 Обновить", `sess:page:${options.page}`)
+    .text("🔄 Обновить", `sess:list:${filter}:${safePage}`)
     .row();
 
   return kb;
