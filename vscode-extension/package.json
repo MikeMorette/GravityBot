@@ -1,0 +1,81 @@
+{
+  "name": "gravity-bot-ide",
+  "displayName": "GravityBot for Antigravity IDE",
+  "description": "Status bar, SecretStorage token manager, and lifecycle companion for GravityBot Telegram Bridge in Antigravity IDE.",
+  "version": "0.1.0",
+  "publisher": "MikeMorette",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "gravityBot.setToken",
+        "title": "GravityBot: Set Telegram Bot Token"
+      },
+      {
+        "command": "gravityBot.setAllowedUsers",
+        "title": "GravityBot: Set Allowed Telegram User IDs"
+      },
+      {
+        "command": "gravityBot.startOrRestart",
+        "title": "GravityBot: Start / Restart Bot Daemon"
+      },
+      {
+        "command": "gravityBot.stop",
+        "title": "GravityBot: Stop Bot Daemon"
+      },
+      {
+        "command": "gravityBot.showStatus",
+        "title": "GravityBot: Show Bot Status"
+      },
+      {
+        "command": "gravityBot.toggleCdp",
+        "title": "GravityBot: Toggle Optional CDP Mode"
+      },
+      {
+        "command": "gravityBot.toggleApprovals",
+        "title": "GravityBot: Toggle Remote PreToolUse Approvals"
+      }
+    ],
+    "configuration": {
+      "title": "GravityBot",
+      "properties": {
+        "gravityBot.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically start GravityBot daemon when Antigravity IDE starts (coordinates via singleton IPC if Antigravity Plugin is already running)."
+        },
+        "gravityBot.allowedUserIds": {
+          "type": "string",
+          "default": "",
+          "description": "Comma-separated numeric Telegram user IDs allowed to control GravityBot."
+        },
+        "gravityBot.cdpEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable optional Chrome DevTools Protocol driver for live Antigravity IDE GUI control."
+        },
+        "gravityBot.cdpPort": {
+          "type": "number",
+          "default": 9334,
+          "description": "Chrome DevTools Protocol port for Antigravity IDE."
+        },
+        "gravityBot.sttProvider": {
+          "type": "string",
+          "enum": ["auto", "gemini", "whisper-local", "agent-native"],
+          "default": "auto",
+          "description": "Speech-to-Text provider for Telegram voice messages."
+        },
+        "gravityBot.daemonScriptPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path to gravity-bot-mcp.mjs (defaults to installed ~/.gemini/config/plugins/gravity-bot/dist/gravity-bot-mcp.mjs)."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "gravity-bot",
+  "displayName": "GravityBot",
+  "version": "0.1.0",
+  "description": "Local Telegram bot bridge for Antigravity IDE: manage pinned and regular sessions, send files/images/voice notes, switch models/Orchestrator, and approve actions from Telegram.",
+  "author": {
+    "name": "MikeMorette",
+    "url": "https://github.com/MikeMorette"
+  },
+  "repository": "https://github.com/MikeMorette/GravityBot",
+  "logo": "assets/logo.svg",
+  "disabled": true,
+  "suggestedPrompts": [
+    "Check GravityBot Telegram bridge status and active sessions",
+    "Send the latest project summary file to my Telegram chat",
+    "Show how to enable optional CDP mode for live model switching"
+  ]
+}

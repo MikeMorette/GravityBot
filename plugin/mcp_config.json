@@ -1,0 +1,26 @@
+{
+  "mcpServers": {
+    "bridge": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/gravity-bot-mcp.mjs", "--mode", "mcp"],
+      "env": {
+        "TELEGRAM_BOT_TOKEN": "${TELEGRAM_BOT_TOKEN}",
+        "TELEGRAM_ALLOWED_USER_ID": "${TELEGRAM_ALLOWED_USER_ID}"
+      },
+      "variables": [
+        {
+          "name": "TELEGRAM_BOT_TOKEN",
+          "title": "Telegram Bot Token",
+          "description": "Bot token generated via @BotFather (/newbot).",
+          "link": "https://t.me/BotFather"
+        },
+        {
+          "name": "TELEGRAM_ALLOWED_USER_ID",
+          "title": "Allowed Telegram User ID(s)",
+          "description": "Your numeric Telegram user ID (comma-separated for multiple users). Get it from @userinfobot.",
+          "link": "https://t.me/userinfobot"
+        }
+      ]
+    }
+  }
+}
