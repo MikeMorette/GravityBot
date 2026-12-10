@@ -53,10 +53,13 @@ async function startMockCdpServer(): Promise<{
       if (msg.method === "Runtime.evaluate") {
         const expr = String(msg.params?.expression ?? "");
         let value: unknown = true;
-        if (expr.includes("window.location.pathname")) {
+        if (expr.includes("currentPath")) {
+          value = {
+            currentPath: "/c/632cbbd7-3715-4233-bdc3-1c41e39b2c1b",
+            matched: { chatInput: true, sendButton: true, modelPickerButton: true }
+          };
+        } else if (expr.includes("window.location.pathname")) {
           value = "/c/632cbbd7-3715-4233-bdc3-1c41e39b2c1b";
-        } else if (expr.includes("Object.entries(map)")) {
-          value = { chatInput: true, sendButton: true, modelPickerButton: true };
         } else if (expr.includes("openedPicker")) {
           value = { openedPicker: true, selectedModel: true, selectedEffort: true };
         } else if (expr.includes("hadText")) {
@@ -130,6 +133,7 @@ describe("Optional CdpDriver", () => {
 
     const diag = await driver.runDiagnostics();
     expect(diag.connected).toBe(true);
+    expect(diag.currentPath).toBe("/c/632cbbd7-3715-4233-bdc3-1c41e39b2c1b");
     expect(connectedPaths[0]).toBe("/devtools/page/agent-iframe");
     expect(diag.matchedSelectors.chatInput).toBe(true);
 

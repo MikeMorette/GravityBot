@@ -304,6 +304,17 @@ export class SessionRouter {
         }
       } else {
         targetConvId = await this.cdpDriver.getCurrentConversationId();
+        // If IDE is currently on a non-chat view (/customizations, settings, etc.) and no session was picked yet,
+        // automatically switch to the most recent session (or open a new chat) so chatInput mounts cleanly.
+        if (!targetConvId && !(await this.cdpDriver.hasChatInput())) {
+          const { all } = await this.listSessions(false);
+          if (all[0]) {
+            targetConvId = all[0].id;
+            await this.cdpDriver.openConversation(targetConvId, all[0].title);
+          } else {
+            await this.cdpDriver.createNewConversation();
+          }
+        }
       }
 
       const sent = await this.cdpDriver.sendMessage(prompt);

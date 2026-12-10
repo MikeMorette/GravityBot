@@ -456,15 +456,20 @@ export class GravityTelegramBot {
       const selLines = Object.entries(diag.matchedSelectors)
         .map(([k, ok]) => `  ${ok ? "✅" : "❌"} <code>${escapeHtml(k)}</code>`)
         .join("\n");
+      const nonChatHint =
+        diag.connected && diag.currentPath && !diag.currentPath.startsWith("/c/")
+          ? `\nℹ️ <i>Сейчас в IDE открыт служебный экран (<code>${escapeHtml(diag.currentPath)}</code>), а не чат — при отправке сообщения бот сам переключится в выбранную сессию.</i>`
+          : "";
       await ctx.reply(
         [
           `<b>CDP Диагностика</b>`,
           `Включён: ${diag.enabled ? "да" : "нет"}`,
           `Подключён: ${diag.connected ? "да" : "нет"}`,
           `Endpoint: <code>${escapeHtml(diag.endpoint)}</code>`,
-          diag.targetTitle ? `Окно: ${escapeHtml(diag.targetTitle)}` : "",
+          diag.currentPath ? `Экран IDE: <code>${escapeHtml(diag.currentPath)}</code>` : "",
           diag.error ? `Ошибка: <code>${escapeHtml(diag.error)}</code>` : "",
-          selLines ? `\nСелекторы:\n${selLines}` : ""
+          selLines ? `\nСелекторы:\n${selLines}` : "",
+          nonChatHint
         ]
           .filter(Boolean)
           .join("\n"),

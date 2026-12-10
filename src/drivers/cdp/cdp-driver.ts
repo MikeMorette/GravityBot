@@ -148,6 +148,22 @@ export class CdpDriver {
     }
   }
 
+  async hasChatInput(): Promise<boolean> {
+    if (!this.enabled) return false;
+    try {
+      await this.client.connect();
+      const found = await this.client.evaluate<boolean>(`
+        (() => {
+          ${DEEP_QUERY_HELPER}
+          return Boolean(findFirst(${JSON.stringify(this.selectors.chatInput)}));
+        })()
+      `);
+      return Boolean(found);
+    } catch {
+      return false;
+    }
+  }
+
   async runDiagnostics(): Promise<CdpDiagnostics> {
     const endpoint = this.client.getEndpoint();
     if (!this.enabled) {
@@ -161,15 +177,21 @@ export class CdpDriver {
 
     try {
       const target = await this.client.connect();
-      const matched = await this.client.evaluate<Record<string, boolean>>(`
+      const evalRes = await this.client.evaluate<{
+        currentPath: string;
+        matched: Record<string, boolean>;
+      }>(`
         (() => {
           ${DEEP_QUERY_HELPER}
           const map = ${JSON.stringify(this.selectors)};
-          const out = {};
+          const matched = {};
           for (const [k, list] of Object.entries(map)) {
-            out[k] = Boolean(findFirst(list));
+            matched[k] = Boolean(findFirst(list));
           }
-          return out;
+          return {
+            currentPath: window.location.pathname || '',
+            matched
+          };
         })()
       `);
 
@@ -179,7 +201,8 @@ export class CdpDriver {
         endpoint,
         targetTitle: target.title,
         targetUrl: target.url,
-        matchedSelectors: matched ?? {}
+        currentPath: evalRes?.currentPath,
+        matchedSelectors: evalRes?.matched ?? {}
       };
     } catch (err) {
       return {
@@ -201,15 +224,19 @@ export class CdpDriver {
 
     const isUuid = /^[a-f0-9-]{8,}$/i.test(conversationIdOrTitle.trim());
 
-    // 1. Check if this conversation is already open in the agent iframe.
+    // 1. Only short-circuit if we are ALREADY on /c/<id> AND the chat input is actually mounted!
     if (isUuid) {
       const current = await this.getCurrentConversationId();
-      if (current && current.toLowerCase() === conversationIdOrTitle.toLowerCase()) {
+      if (
+        current &&
+        current.toLowerCase() === conversationIdOrTitle.toLowerCase() &&
+        (await this.hasChatInput())
+      ) {
         return { ok: true, matchedText: "already-open" };
       }
     }
 
-    // 2. Try instant SPA click on `<a href*="/c/<id>">` in the sidebar (works even if scrolled offscreen!).
+    // 2. Try instant SPA click on `<a href*="/c/<id>">` in the sidebar (scrolling into view first).
     const clicked = await this.client.evaluate<{
       clicked: boolean;
       matchedText?: string;
@@ -222,11 +249,13 @@ export class CdpDriver {
           return href.includes('/c/' + needle);
         });
         if (link) {
+          link.scrollIntoView?.({ block: 'center' });
           link.click();
           return { clicked: true, matchedText: (link.getAttribute('aria-label') || link.innerText || needle).trim().slice(0, 100) };
         }
         const byAttr = deepQueryAll(${JSON.stringify(`[data-conversation-id="${conversationIdOrTitle}"]`)})[0];
         if (byAttr) {
+          byAttr.scrollIntoView?.({ block: 'center' });
           byAttr.click();
           return { clicked: true, matchedText: (byAttr.innerText || '').trim().slice(0, 100) };
         }
@@ -239,26 +268,42 @@ export class CdpDriver {
     `);
 
     if (clicked?.clicked) {
-      await this.waitForChatInputReady(1500);
-      return { ok: true, matchedText: clicked.matchedText };
+      const ready = await this.waitForChatInputReady(1500);
+      if (ready) {
+        return { ok: true, matchedText: clicked.matchedText };
+      }
     }
 
-    // 3. Fallback for older conversations not currently mounted in sidebar DOM:
-    // navigate directly to /c/<uuid> preserving Antigravity iframe query parameters.
+    // 3. Fallback when stuck on /customizations (Plugins/Settings) or when sidebar link wasn't mounted:
+    // navigate directly to /c/<uuid> preserving the original Antigravity IDE iframe query params.
     if (isUuid) {
+      const baseTargetUrl = this.client.getActiveTarget()?.url ?? "";
+      let preservedSearch = "";
+      try {
+        if (baseTargetUrl) {
+          preservedSearch = new URL(baseTargetUrl).search;
+        }
+      } catch {
+        preservedSearch = "";
+      }
+
       await this.client
         .evaluate<void>(`
           (() => {
             const u = new URL(window.location.href);
             u.pathname = '/c/' + ${JSON.stringify(conversationIdOrTitle)};
+            const fallbackSearch = ${JSON.stringify(preservedSearch)};
+            if (fallbackSearch && !u.search.includes('extensionView=')) {
+              u.search = fallbackSearch;
+            }
             window.location.assign(u.toString());
           })()
         `)
         .catch(() => {});
 
-      await sleep(350);
+      await sleep(400);
       await this.client.close();
-      const ready = await this.waitForChatInputReady(3500);
+      const ready = await this.waitForChatInputReady(4000);
       return { ok: ready, matchedText: conversationIdOrTitle };
     }
 
@@ -310,6 +355,11 @@ export class CdpDriver {
       return { ok: false, error: "CDP driver is disabled" };
     }
     await this.client.connect();
+
+    // Allow React a brief moment to finish mounting if we just navigated from Plugins/Settings.
+    if (!(await this.hasChatInput())) {
+      await this.waitForChatInputReady(1200);
+    }
 
     const focused = await this.client.evaluate<{
       ok: boolean;

@@ -54,6 +54,7 @@ export interface CdpDiagnostics {
   endpoint: string;
   targetTitle?: string;
   targetUrl?: string;
+  currentPath?: string;
   matchedSelectors: Record<string, boolean>;
   error?: string;
 }
