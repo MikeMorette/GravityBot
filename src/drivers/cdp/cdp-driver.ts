@@ -24,10 +24,6 @@ const PERMISSION_LABELS: Record<PermissionPreset, string> = {
   turbo: "Turbo"
 };
 
-/**
- * Helper JS snippet executed inside the Antigravity IDE renderer to query across
- * the main document as well as same-origin iframes / open shadow roots.
- */
 const DEEP_QUERY_HELPER = `
 function deepQueryAll(selector, root = document) {
   const results = [];
@@ -76,6 +72,10 @@ function clickByText(needle) {
   return { clicked: false };
 }
 `;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export class CdpDriver {
   private enabled: boolean;
@@ -136,6 +136,18 @@ export class CdpDriver {
     }
   }
 
+  async getCurrentConversationId(): Promise<string | undefined> {
+    if (!this.enabled) return undefined;
+    try {
+      await this.client.connect();
+      const pathname = await this.client.evaluate<string>("window.location.pathname || ''");
+      const m = pathname?.match(/\/c\/([a-f0-9-]{8,})/i);
+      return m?.[1];
+    } catch {
+      return undefined;
+    }
+  }
+
   async runDiagnostics(): Promise<CdpDiagnostics> {
     const endpoint = this.client.getEndpoint();
     if (!this.enabled) {
@@ -180,21 +192,97 @@ export class CdpDriver {
     }
   }
 
-  async openConversation(idOrTitle: string): Promise<{ ok: boolean; matchedText?: string }> {
+  async openConversation(
+    conversationIdOrTitle: string,
+    titleHint?: string
+  ): Promise<{ ok: boolean; matchedText?: string }> {
     if (!this.enabled) return { ok: false };
     await this.client.connect();
-    const res = await this.client.evaluate<{ clicked: boolean; matchedText?: string }>(`
+
+    const isUuid = /^[a-f0-9-]{8,}$/i.test(conversationIdOrTitle.trim());
+
+    // 1. Check if this conversation is already open in the agent iframe.
+    if (isUuid) {
+      const current = await this.getCurrentConversationId();
+      if (current && current.toLowerCase() === conversationIdOrTitle.toLowerCase()) {
+        return { ok: true, matchedText: "already-open" };
+      }
+    }
+
+    // 2. Try instant SPA click on `<a href*="/c/<id>">` in the sidebar (works even if scrolled offscreen!).
+    const clicked = await this.client.evaluate<{
+      clicked: boolean;
+      matchedText?: string;
+    }>(`
       (() => {
         ${DEEP_QUERY_HELPER}
-        const byAttr = deepQueryAll(${JSON.stringify(`[data-conversation-id="${idOrTitle}"]`)})[0];
+        const needle = ${JSON.stringify(conversationIdOrTitle)};
+        const link = deepQueryAll('a[href*="/c/"]').find((a) => {
+          const href = a.getAttribute('href') || '';
+          return href.includes('/c/' + needle);
+        });
+        if (link) {
+          link.click();
+          return { clicked: true, matchedText: (link.getAttribute('aria-label') || link.innerText || needle).trim().slice(0, 100) };
+        }
+        const byAttr = deepQueryAll(${JSON.stringify(`[data-conversation-id="${conversationIdOrTitle}"]`)})[0];
         if (byAttr) {
           byAttr.click();
           return { clicked: true, matchedText: (byAttr.innerText || '').trim().slice(0, 100) };
         }
-        return clickByText(${JSON.stringify(idOrTitle)});
+        if (${JSON.stringify(Boolean(titleHint))}) {
+          const byTitle = clickByText(${JSON.stringify(titleHint ?? "")});
+          if (byTitle.clicked) return byTitle;
+        }
+        return clickByText(needle);
       })()
     `);
-    return { ok: Boolean(res?.clicked), matchedText: res?.matchedText };
+
+    if (clicked?.clicked) {
+      await this.waitForChatInputReady(1500);
+      return { ok: true, matchedText: clicked.matchedText };
+    }
+
+    // 3. Fallback for older conversations not currently mounted in sidebar DOM:
+    // navigate directly to /c/<uuid> preserving Antigravity iframe query parameters.
+    if (isUuid) {
+      await this.client
+        .evaluate<void>(`
+          (() => {
+            const u = new URL(window.location.href);
+            u.pathname = '/c/' + ${JSON.stringify(conversationIdOrTitle)};
+            window.location.assign(u.toString());
+          })()
+        `)
+        .catch(() => {});
+
+      await sleep(350);
+      await this.client.close();
+      const ready = await this.waitForChatInputReady(3500);
+      return { ok: ready, matchedText: conversationIdOrTitle };
+    }
+
+    return { ok: false };
+  }
+
+  private async waitForChatInputReady(maxWaitMs = 2500): Promise<boolean> {
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      try {
+        await this.client.connect();
+        const found = await this.client.evaluate<boolean>(`
+          (() => {
+            ${DEEP_QUERY_HELPER}
+            return Boolean(findFirst(${JSON.stringify(this.selectors.chatInput)}));
+          })()
+        `);
+        if (found) return true;
+      } catch {
+        // Iframe may be mid-navigation; retry shortly.
+      }
+      await sleep(200);
+    }
+    return false;
   }
 
   async createNewConversation(): Promise<{ ok: boolean }> {
@@ -211,6 +299,9 @@ export class CdpDriver {
         return clickByText('New Conversation').clicked;
       })()
     `);
+    if (ok) {
+      await this.waitForChatInputReady(1500);
+    }
     return { ok: Boolean(ok) };
   }
 
@@ -220,34 +311,58 @@ export class CdpDriver {
     }
     await this.client.connect();
 
-    const focused = await this.client.evaluate<boolean>(`
+    const focused = await this.client.evaluate<{
+      ok: boolean;
+      hadText: boolean;
+    }>(`
       (() => {
         ${DEEP_QUERY_HELPER}
         const input = findFirst(${JSON.stringify(this.selectors.chatInput)});
-        if (!input) return false;
+        if (!input) return { ok: false, hadText: false };
+        input.scrollIntoView?.({ block: 'nearest' });
+        input.click?.();
         input.focus();
+        let hadText = false;
         if ('value' in input) {
-          input.value = '';
-          input.dispatchEvent(new Event('input', { bubbles: true }));
+          hadText = Boolean(input.value);
+          if (hadText) {
+            input.value = '';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        } else {
+          const existing = (input.innerText || input.textContent || '').trim();
+          hadText = existing.length > 0;
+          if (hadText) {
+            try {
+              const range = document.createRange();
+              range.selectNodeContents(input);
+              const sel = window.getSelection();
+              sel?.removeAllRanges();
+              sel?.addRange(range);
+              document.execCommand('delete', false);
+            } catch {}
+          }
         }
-        return true;
+        return { ok: true, hadText };
       })()
     `);
 
-    if (!focused) {
+    if (!focused?.ok) {
       return {
         ok: false,
-        error: "Could not locate Antigravity IDE chat input via CDP selectors. Run /cdp_diag."
+        error:
+          "Не найдено поле ввода Antigravity IDE через CDP. Проверьте /cdp diag (возможно, панель чата закрыта)."
       };
     }
 
     await this.client.insertText(prompt);
+    await sleep(150);
 
     const clickedSend = await this.client.evaluate<boolean>(`
       (() => {
         ${DEEP_QUERY_HELPER}
         const btn = findFirst(${JSON.stringify(this.selectors.sendButton)});
-        if (btn && !btn.disabled) {
+        if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
           btn.click();
           return true;
         }
@@ -256,7 +371,22 @@ export class CdpDriver {
     `);
 
     if (!clickedSend) {
-      await this.client.pressEnter();
+      await this.client.pressEnter(0);
+      await sleep(180);
+
+      // If text is still inside input (e.g. user configured Cmd+Enter to send), retry with Meta+Enter (modifiers=4).
+      const stillHasText = await this.client.evaluate<boolean>(`
+        (() => {
+          ${DEEP_QUERY_HELPER}
+          const input = findFirst(${JSON.stringify(this.selectors.chatInput)});
+          if (!input) return false;
+          const txt = ('value' in input ? input.value : (input.innerText || input.textContent || '')).trim();
+          return txt.length > 0;
+        })()
+      `);
+      if (stillHasText) {
+        await this.client.pressEnter(4);
+      }
     }
 
     return { ok: true };
@@ -273,7 +403,7 @@ export class CdpDriver {
           btn.click();
           return true;
         }
-        return clickByText('Stop').clicked;
+        return clickByText('Cancel').clicked || clickByText('Stop').clicked;
       })()
     `);
     return { ok: Boolean(clicked) };
@@ -307,14 +437,14 @@ export class CdpDriver {
         const picker = findFirst(${JSON.stringify(this.selectors.modelPickerButton)});
         if (!picker) return { openedPicker: false, selectedModel: false, selectedEffort: false };
         picker.click();
-        await wait(150);
+        await wait(180);
         const modelClick = clickByText(${JSON.stringify(targetLabel)});
-        await wait(150);
+        await wait(180);
         let effortClicked = false;
         if (${JSON.stringify(modelDefaults.mode === "orchestrator")}) {
           const plannerClick = clickByText(${JSON.stringify(modelDefaults.orchestratorPlanner)});
           if (plannerClick.clicked) {
-            await wait(100);
+            await wait(120);
             effortClicked = clickByText(${JSON.stringify(effortLabel)}).clicked;
           }
         } else {
@@ -331,14 +461,14 @@ export class CdpDriver {
     if (!result?.openedPicker) {
       return {
         ok: false,
-        details: "Model picker button was not found via CDP (run /cdp_diag)."
+        details: "Кнопка выбора модели не найдена через CDP (проверьте /cdp diag)."
       };
     }
 
     if (!result.selectedModel) {
       return {
         ok: false,
-        details: `Opened model picker, but option "${targetLabel}" was not found.`
+        details: `Меню моделей открыто, но пункт "${targetLabel}" не найден.`
       };
     }
 

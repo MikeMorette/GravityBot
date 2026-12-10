@@ -681,7 +681,9 @@ export class GravityTelegramBot {
             await this.topics.ensureTopicForSession(this.bot.api, session);
           }
           if (await this.router.cdpDriver.isAvailable()) {
-            await this.router.cdpDriver.openConversation(session?.title ?? target).catch(() => {});
+            await this.router.cdpDriver
+              .openConversation(target, session?.title)
+              .catch(() => {});
           }
           await ctx.answerCallbackQuery("✅ Сессия выбрана");
           await ctx.reply(

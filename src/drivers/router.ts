@@ -288,27 +288,37 @@ export class SessionRouter {
     prompt: string,
     sessionTitleHint?: string
   ): Promise<SendMessageResult> {
-    // 1. Optional CDP Driver -> directly targets live Antigravity IDE GUI tab
+    // 1. Optional CDP Driver -> directly targets live Antigravity IDE agent iframe
+    let cdpError: string | undefined;
     if (await this.cdpDriver.isAvailable()) {
-      if (conversationId) {
+      let targetConvId = conversationId;
+      if (targetConvId) {
         const opened = await this.cdpDriver.openConversation(
-          sessionTitleHint || conversationId
+          targetConvId,
+          sessionTitleHint
         );
         if (!opened.ok) {
-          this.logger.debug("CDP could not switch sidebar tab; sending to focused tab", {
-            conversationId
+          this.logger.warn("CDP could not switch sidebar tab; sending to focused tab", {
+            conversationId: targetConvId
           });
         }
+      } else {
+        targetConvId = await this.cdpDriver.getCurrentConversationId();
       }
+
       const sent = await this.cdpDriver.sendMessage(prompt);
       if (sent.ok) {
+        const finalConvId =
+          targetConvId ?? (await this.cdpDriver.getCurrentConversationId());
         return {
           ok: true,
           transport: "cdp",
-          conversationId,
+          conversationId: finalConvId,
           message: "Sent directly into Antigravity IDE via CDP."
         };
       }
+      cdpError = sent.error ?? "Unknown CDP send error";
+      this.logger.warn("CDP sendMessage failed", { error: cdpError });
     }
 
     // 2. Official agentapi (when running with Antigravity App Sidecar)
@@ -343,7 +353,17 @@ export class SessionRouter {
       }
     }
 
-    // 4. If no active session yet and LS is configured -> create a new conversation with initial prompt!
+    // 4. If CDP was connected but failed to inject/send, report the real CDP error clearly!
+    if (cdpError) {
+      return {
+        ok: false,
+        transport: "cdp",
+        conversationId,
+        message: `Ошибка отправки через CDP: ${cdpError}`
+      };
+    }
+
+    // 5. If no active session yet and LS is configured -> create a new conversation with initial prompt!
     if (!conversationId && this.lsClient.isConfigured()) {
       const created = await this.createSession({ prompt });
       return {

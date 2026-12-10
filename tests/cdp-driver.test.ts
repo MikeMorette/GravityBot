@@ -1,8 +1,8 @@
 import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
-import { CdpDriver } from "../src/drivers/cdp/cdp-driver.js";
 import { ModelDefaultsSchema } from "../src/config/schema.js";
+import { CdpDriver } from "../src/drivers/cdp/cdp-driver.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -16,10 +16,20 @@ afterEach(async () => {
 async function startMockCdpServer(): Promise<{
   port: number;
   methodsSeen: string[];
+  connectedPaths: string[];
 }> {
   const methodsSeen: string[] = [];
+  const connectedPaths: string[] = [];
   const server = http.createServer();
-  const wss = new WebSocketServer({ server, path: "/devtools/page/main" });
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on("upgrade", (req, socket, head) => {
+    const urlPath = req.url ?? "";
+    connectedPaths.push(urlPath);
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit("connection", ws, req);
+    });
+  });
 
   wss.on("connection", (ws) => {
     ws.on("message", (raw) => {
@@ -43,10 +53,18 @@ async function startMockCdpServer(): Promise<{
       if (msg.method === "Runtime.evaluate") {
         const expr = String(msg.params?.expression ?? "");
         let value: unknown = true;
-        if (expr.includes("matchedSelectors") || expr.includes("Object.entries(map)")) {
+        if (expr.includes("window.location.pathname")) {
+          value = "/c/632cbbd7-3715-4233-bdc3-1c41e39b2c1b";
+        } else if (expr.includes("Object.entries(map)")) {
           value = { chatInput: true, sendButton: true, modelPickerButton: true };
         } else if (expr.includes("openedPicker")) {
           value = { openedPicker: true, selectedModel: true, selectedEffort: true };
+        } else if (expr.includes("hadText")) {
+          value = { ok: true, hadText: false };
+        } else if (expr.includes("stillHasText") || expr.includes("txt.length > 0")) {
+          value = false;
+        } else if (expr.includes("clicked: true")) {
+          value = { clicked: true, matchedText: "Slicer Мобильное приложение" };
         }
         ws.send(JSON.stringify({ id: msg.id, result: { result: { value } } }));
         return;
@@ -67,11 +85,18 @@ async function startMockCdpServer(): Promise<{
       res.end(
         JSON.stringify([
           {
-            id: "main",
+            id: "workbench-page",
             type: "page",
-            title: "Antigravity IDE — GravityBot",
-            url: "vscode-file://workbench/workbench.html",
-            webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/main`
+            title: "Slicer (Workspace) — README.md",
+            url: "vscode-file://vscode-app/workbench/workbench.html",
+            webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/workbench`
+          },
+          {
+            id: "agent-iframe",
+            type: "iframe",
+            title: "http://127.0.0.1:62645/c/632cbbd7-3715-4233-bdc3-1c41e39b2c1b?extensionView=true&hostVariant=antigravity-ide",
+            url: "http://127.0.0.1:62645/c/632cbbd7-3715-4233-bdc3-1c41e39b2c1b?extensionView=true&hostVariant=antigravity-ide",
+            webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/agent-iframe`
           }
         ])
       );
@@ -86,7 +111,7 @@ async function startMockCdpServer(): Promise<{
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  return { port, methodsSeen };
+  return { port, methodsSeen, connectedPaths };
 }
 
 describe("Optional CdpDriver", () => {
@@ -98,15 +123,21 @@ describe("Optional CdpDriver", () => {
     expect(diag.connected).toBe(false);
   });
 
-  it("connects to mock CDP server, sends prompts, applies Orchestrator model, and captures screenshot", async () => {
-    const { port, methodsSeen } = await startMockCdpServer();
+  it("prefers out-of-process Antigravity agent iframe target, reads current conv ID, sends prompt, and screenshots outer page", async () => {
+    const { port, methodsSeen, connectedPaths } = await startMockCdpServer();
     const driver = new CdpDriver({ enabled: true, host: "127.0.0.1", port });
     cleanups.push(() => driver.close());
 
     const diag = await driver.runDiagnostics();
     expect(diag.connected).toBe(true);
-    expect(diag.targetTitle).toContain("Antigravity IDE");
+    expect(connectedPaths[0]).toBe("/devtools/page/agent-iframe");
     expect(diag.matchedSelectors.chatInput).toBe(true);
+
+    const convId = await driver.getCurrentConversationId();
+    expect(convId).toBe("632cbbd7-3715-4233-bdc3-1c41e39b2c1b");
+
+    const openRes = await driver.openConversation("c503bdef-c883-4e44-a34b-29c058df7366", "Slicer");
+    expect(openRes.ok).toBe(true);
 
     const sendRes = await driver.sendMessage("Run tests please");
     expect(sendRes.ok).toBe(true);
@@ -124,5 +155,6 @@ describe("Optional CdpDriver", () => {
 
     const shot = await driver.captureScreenshot();
     expect(shot.toString("utf8")).toBe("fake-png-bytes");
+    expect(connectedPaths).toContain("/devtools/page/workbench");
   });
 });
